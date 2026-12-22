@@ -108,6 +108,7 @@ export async function saveBall(input: SaveBallInput) {
           isLegal: result.isLegal,
           batterId: input.batterId ?? null,
           bowlerId: input.bowlerId ?? null,
+          cycleNumber: innings.cycleNumber,
         },
       });
 

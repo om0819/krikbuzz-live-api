@@ -29,11 +29,12 @@ async function main() {
   // First innings: India batting.
   await prisma.innings.upsert({
     where: {
-      matchId_inningsNumber: {
-        matchId: "demo",
-        inningsNumber: 1,
-      },
-    },
+  matchId_cycleNumber_inningsNumber: {
+    matchId: "demo",
+    cycleNumber: 1,
+    inningsNumber: 1,
+  },
+},
     update: {},
     create: {
       matchId: match.id,
@@ -49,11 +50,12 @@ async function main() {
   // Second innings: Australia batting.
   await prisma.innings.upsert({
     where: {
-      matchId_inningsNumber: {
-        matchId: "demo",
-        inningsNumber: 2,
-      },
-    },
+  matchId_cycleNumber_inningsNumber: {
+    matchId: "demo",
+    cycleNumber: 1,
+    inningsNumber: 2,
+  },
+},
     update: {},
     create: {
       matchId: match.id,

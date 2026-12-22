@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { prisma } from "../prisma.js";
 import { saveBall } from "../server/ball-write.js";
 
-const DELIVERY_INTERVAL_MS = 2_500;
+const DELIVERY_INTERVAL_MS = 2_000;
 const MAX_LEGAL_BALLS = 120;
 
 export type BallBroadcast = (ball: {
@@ -11,6 +11,7 @@ export type BallBroadcast = (ball: {
   matchId: string;
   seq: number;
   inningsId: string;
+  cycleNumber: number;
   overNumber: number;
   ballNumber: number;
   batterRuns: number;
@@ -46,21 +47,20 @@ function generateDelivery() {
     };
   }
 
-const runOptions = [0, 0, 1, 1, 2, 3, 4, 4, 6] as const;
-const batterRuns = runOptions[randomInt(runOptions.length)]!;
-  const isWicket = Math.random() < 0.05;
+  const runOptions = [0, 0, 1, 1, 2, 3, 4, 4, 6] as const;
 
   return {
-    batterRuns,
+    batterRuns: runOptions[randomInt(runOptions.length)]!,
     extraRuns: 0,
     extraType: "NONE" as const,
-    isWicket,
+    isWicket: Math.random() < 0.05,
   };
 }
 
 export class BallSimulator {
   private running = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private nextDeliveryAt = 0;
 
   constructor(
     private readonly matchId: string,
@@ -71,8 +71,9 @@ export class BallSimulator {
     if (this.running) return;
 
     this.running = true;
-    console.log(`Ball simulator started for match ${this.matchId}`);
+    this.nextDeliveryAt = Date.now();
 
+    console.log(`Ball simulator started for match ${this.matchId}`);
     void this.tick();
   }
 
@@ -87,57 +88,92 @@ export class BallSimulator {
     console.log(`Ball simulator stopped for match ${this.matchId}`);
   }
 
-  private scheduleNext() {
+  private scheduleNext(delay: number) {
     if (!this.running) return;
 
     this.timer = setTimeout(() => {
       void this.tick();
-    }, DELIVERY_INTERVAL_MS);
+    }, Math.max(0, delay));
   }
 
-  private async getActiveInnings() {
-    const inningsList = await prisma.innings.findMany({
-      where: { matchId: this.matchId },
-      orderBy: { inningsNumber: "desc" },
-      take: 1,
-    });
+  
+private async getActiveInnings() {
+  const match = await prisma.match.findUnique({
+    where: { id: this.matchId },
+  });
 
-    const current = inningsList[0];
+  if (!match) {
+    throw new Error("Match not found");
+  }
 
-    if (!current) {
-      throw new Error("No innings found for demo match");
-    }
+  const latest = await prisma.innings.findFirst({
+    where: { matchId: this.matchId },
+    orderBy: [
+      { cycleNumber: "desc" },
+      { inningsNumber: "desc" },
+    ],
+  });
 
-    if (
-      current.wickets < 10 &&
-      current.legalBalls < MAX_LEGAL_BALLS
-    ) {
-      return current;
-    }
+  const cycleNumber = latest?.cycleNumber ?? 1;
 
-    const match = await prisma.match.findUnique({
-      where: { id: this.matchId },
-    });
-
-    if (!match) {
-      throw new Error("Match not found");
-    }
-
-    const nextNumber = current.inningsNumber + 1;
-    const battingTeam =
-      nextNumber % 2 === 1 ? match.homeTeam : match.awayTeam;
-    const bowlingTeam =
-      nextNumber % 2 === 1 ? match.awayTeam : match.homeTeam;
-
-    return prisma.innings.create({
-      data: {
-        matchId: this.matchId,
-        inningsNumber: nextNumber,
-        battingTeam,
-        bowlingTeam,
+  // Always finish innings 1 before starting innings 2.
+  for (const inningsNumber of [1, 2] as const) {
+    const innings = await prisma.innings.findUnique({
+      where: {
+        matchId_cycleNumber_inningsNumber: {
+          matchId: this.matchId,
+          cycleNumber,
+          inningsNumber,
+        },
       },
     });
+
+    if (
+      innings &&
+      innings.wickets < 10 &&
+      innings.legalBalls < MAX_LEGAL_BALLS
+    ) {
+      return innings;
+    }
+
+    if (!innings) {
+      const battingTeam =
+        inningsNumber === 1 ? match.homeTeam : match.awayTeam;
+
+      const bowlingTeam =
+        inningsNumber === 1 ? match.awayTeam : match.homeTeam;
+
+      console.log(
+        `Starting cycle ${cycleNumber}, innings ${inningsNumber}`,
+      );
+
+      return prisma.innings.create({
+        data: {
+          matchId: this.matchId,
+          cycleNumber,
+          inningsNumber,
+          battingTeam,
+          bowlingTeam,
+        },
+      });
+    }
   }
+
+  // Both innings in this cycle are complete.
+  const nextCycle = cycleNumber + 1;
+
+  console.log(`Starting new match cycle ${nextCycle}`);
+
+  return prisma.innings.create({
+    data: {
+      matchId: this.matchId,
+      cycleNumber: nextCycle,
+      inningsNumber: 1,
+      battingTeam: match.homeTeam,
+      bowlingTeam: match.awayTeam,
+    },
+  });
+}
 
   private async tick() {
     if (!this.running) return;
@@ -153,11 +189,14 @@ export class BallSimulator {
         ...delivery,
       });
 
+      if (!this.running) return;
+
       this.onBall({
         id: ball.id,
         matchId: ball.matchId,
         seq: ball.seq,
         inningsId: ball.inningsId,
+        cycleNumber: ball.cycleNumber,
         overNumber: ball.overNumber,
         ballNumber: ball.ballNumber,
         batterRuns: ball.batterRuns,
@@ -169,12 +208,29 @@ export class BallSimulator {
       });
 
       console.log(
-        `Match ${this.matchId} | seq ${ball.seq} | ${ball.overNumber}.${ball.ballNumber} | ${delivery.isWicket ? "WICKET" : `${ball.batterRuns + ball.extraRuns} runs`}`,
+        `Match ${this.matchId} | cycle ${ball.cycleNumber} | seq ${ball.seq} | ${ball.overNumber}.${ball.ballNumber} | ${
+          ball.isWicket
+            ? "WICKET"
+            : `${ball.batterRuns + ball.extraRuns} runs`
+        }`,
       );
+
+      this.nextDeliveryAt += DELIVERY_INTERVAL_MS;
     } catch (error) {
       console.error("Simulator delivery failed:", error);
+
+      // Back off briefly after a failed database operation.
+      this.nextDeliveryAt = Date.now() + 1_000;
     } finally {
-      this.scheduleNext();
+      if (this.running) {
+        const delay = this.nextDeliveryAt - Date.now();
+
+        if (delay < -DELIVERY_INTERVAL_MS) {
+          this.nextDeliveryAt = Date.now();
+        }
+
+        this.scheduleNext(this.nextDeliveryAt - Date.now());
+      }
     }
   }
 }

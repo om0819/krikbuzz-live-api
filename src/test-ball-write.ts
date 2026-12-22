@@ -5,11 +5,12 @@ import { saveBall } from "./lib/server/ball-write.js";
 async function main() {
   const innings = await prisma.innings.findUnique({
     where: {
-      matchId_inningsNumber: {
-        matchId: "demo",
-        inningsNumber: 1,
-      },
-    },
+  matchId_cycleNumber_inningsNumber: {
+    matchId: "demo",
+    cycleNumber: 1,
+    inningsNumber: 1,
+  },
+},
   });
 
   if (!innings) {
