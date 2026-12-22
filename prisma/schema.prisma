@@ -1,9 +1,3 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
-
-// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
-// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
-
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
@@ -12,4 +6,131 @@ generator client {
 datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  FAN
+  ADMIN
+}
+
+enum MatchStatus {
+  UPCOMING
+  LIVE
+  COMPLETED
+}
+
+enum ExtraType {
+  NONE
+  WIDE
+  NO_BALL
+  BYE
+  LEG_BYE
+  PENALTY
+}
+
+enum WicketType {
+  BOWLED
+  CAUGHT
+  LBW
+  RUN_OUT
+  STUMPED
+  HIT_WICKET
+  RETIRED_HURT
+  RETIRED_OUT
+  OBSTRUCTING_FIELD
+  OTHER
+}
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         UserRole @default(FAN)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([role])
+}
+
+model Match {
+  id       String      @id
+  homeTeam String
+  awayTeam String
+  venue    String?
+  status   MatchStatus @default(UPCOMING)
+
+  lastSeq Int @default(0)
+
+  startedAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  innings    Innings[]
+  ballEvents BallEvent[]
+
+  @@index([status])
+}
+
+model Innings {
+  id            String @id @default(cuid())
+  matchId       String
+  inningsNumber Int
+
+  battingTeam String
+  bowlingTeam String
+
+  runs       Int @default(0)
+  wickets    Int @default(0)
+  legalBalls Int @default(0)
+
+  strikerId       String?
+  nonStrikerId    String?
+  currentBowlerId String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  match      Match       @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  ballEvents BallEvent[]
+
+  @@unique([matchId, inningsNumber])
+  @@index([matchId])
+}
+
+model BallEvent {
+  id        String @id @default(cuid())
+  matchId   String
+  inningsId String
+
+  seq           Int
+  clientEventId String
+
+  overNumber Int
+  ballNumber Int
+
+  batterId String?
+  bowlerId String?
+
+  batterRuns Int       @default(0)
+  extraRuns  Int       @default(0)
+  extraType  ExtraType @default(NONE)
+
+  isWicket          Boolean     @default(false)
+  wicketType        WicketType?
+  dismissedBatterId String?
+
+  isLegal Boolean @default(true)
+
+  occurredAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  match   Match   @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  innings Innings @relation(fields: [inningsId], references: [id], onDelete: Cascade)
+
+  @@unique([matchId, seq])
+  @@unique([matchId, clientEventId])
+  @@index([matchId, seq])
+  @@index([inningsId, overNumber])
 }
