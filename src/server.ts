@@ -19,9 +19,13 @@ const io = new Server(httpServer, {
   },
 });
 
-// Internal event bus keeps replay and live delivery coordinated.
+// Internal event bus coordinates replay and live delivery.
 const ballBus = new EventEmitter();
 
+// Each connected socket has its own listener.
+ballBus.setMaxListeners(0);
+
+// Create exactly one simulator instance in this process.
 const simulator = new BallSimulator("demo", (ball) => {
   ballBus.emit("ball", {
     type: "ball",
@@ -62,11 +66,13 @@ io.on("connection", async (socket) => {
     const pendingEvents: Array<Record<string, unknown>> = [];
 
     const handleBall = (event: Record<string, unknown>) => {
-  if (event.matchId !== matchId) return;
+      if (event.matchId !== matchId) return;
 
-  const seq = Number(event.seq);
+      const seq = Number(event.seq);
 
-      if (seq <= lastDeliveredSeq) return;
+      if (!Number.isSafeInteger(seq) || seq <= lastDeliveredSeq) {
+        return;
+      }
 
       if (!replayComplete) {
         pendingEvents.push(event);
@@ -93,6 +99,8 @@ io.on("connection", async (socket) => {
     });
 
     for (const ball of replay) {
+      if (ball.seq <= lastDeliveredSeq) continue;
+
       socket.emit("ball", {
         type: "ball",
         ...ball,
@@ -101,7 +109,7 @@ io.on("connection", async (socket) => {
       lastDeliveredSeq = ball.seq;
     }
 
-    // Deliver only events newer than the replay snapshot.
+    // Reconcile events received while replay was loading.
     pendingEvents
       .filter((event) => Number(event.seq) > lastDeliveredSeq)
       .sort((a, b) => Number(a.seq) - Number(b.seq))
@@ -121,20 +129,34 @@ io.on("connection", async (socket) => {
   }
 });
 
+// Start the simulator only after the HTTP server is listening.
 httpServer.listen(env.PORT, () => {
   console.log(`Krikbuzz API listening on port ${env.PORT}`);
   simulator.start();
 });
 
+// Graceful shutdown.
+let shuttingDown = false;
+
 function shutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+
   console.log(`${signal} received; closing server`);
 
   simulator.stop();
 
   io.close(() => {
-    void prisma.$disconnect().finally(() => {
-      httpServer.close(() => process.exit(0));
-    });
+    void prisma
+      .$disconnect()
+      .then(() => {
+        console.log("Database disconnected. Shutdown complete.");
+        process.exit(0);
+      })
+      .catch((error) => {
+        console.error("Database shutdown failed:", error);
+        process.exit(1);
+      });
   });
 }
 

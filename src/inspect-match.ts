@@ -2,34 +2,34 @@
 import { prisma } from "./lib/prisma.js";
 
 async function main() {
-  const innings = await prisma.innings.findMany({
-    where: { matchId: "demo" },
-    orderBy: [
-      { cycleNumber: "asc" },
-      { inningsNumber: "asc" },
-    ],
+  const events = await prisma.ballEvent.findMany({
+    where: {
+      matchId: "demo",
+      seq: { gte: 141, lte: 283 },
+    },
+    orderBy: { seq: "asc" },
   });
 
-  for (const item of innings) {
-    const events = await prisma.ballEvent.aggregate({
-      where: { inningsId: item.id },
-      _count: { id: true },
-      _min: { seq: true },
-      _max: { seq: true },
-    });
+  const summary = events.reduce(
+    (acc, ball) => ({
+      runs: acc.runs + ball.batterRuns + ball.extraRuns,
+      wickets: acc.wickets + Number(ball.isWicket),
+      legalBalls: acc.legalBalls + Number(ball.isLegal),
+    }),
+    { runs: 0, wickets: 0, legalBalls: 0 },
+  );
 
-    console.log({
-      cycle: item.cycleNumber,
-      innings: item.inningsNumber,
-      team: item.battingTeam,
-      runs: item.runs,
-      wickets: item.wickets,
-      legalBalls: item.legalBalls,
-      eventCount: events._count.id,
-      firstSeq: events._min.seq,
-      lastSeq: events._max.seq,
-    });
-  }
+  console.log("PROPOSED CYCLE 2 INNINGS 1");
+  console.log({
+    eventCount: events.length,
+    firstSeq: events[0]?.seq,
+    lastSeq: events.at(-1)?.seq,
+    ...summary,
+  });
+
+  console.log(
+    "Expected: 143 events, seq 141-283, 353 runs, 6 wickets, 133 legal balls",
+  );
 }
 
 main()

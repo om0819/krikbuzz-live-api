@@ -120,3 +120,111 @@ test("invalid negative runs are rejected", () => {
     /non-negative integers/,
   );
 });
+
+// Boundary tests
+
+test("119 legal balls accepts the final legal delivery", () => {
+  const result = calculateDelivery(
+    {
+      runs: 150,
+      wickets: 5,
+      legalBalls: 119,
+    },
+    delivery({ batterRuns: 1 }),
+  );
+
+  assert.equal(result.updatedScore.legalBalls, 120);
+  assert.equal(result.overNumber, 20);
+  assert.equal(result.ballNumber, 6);
+});
+
+test("120 legal balls rejects another delivery", () => {
+  assert.throws(
+    () =>
+      calculateDelivery(
+        {
+          runs: 150,
+          wickets: 5,
+          legalBalls: 120,
+        },
+        delivery(),
+      ),
+    /Innings is already complete/,
+  );
+});
+
+test("wide at 119 legal balls does not consume the final legal ball", () => {
+  const result = calculateDelivery(
+    {
+      runs: 150,
+      wickets: 5,
+      legalBalls: 119,
+    },
+    delivery({
+      extraRuns: 1,
+      extraType: "WIDE",
+    }),
+  );
+
+  assert.equal(result.isLegal, false);
+  assert.equal(result.updatedScore.legalBalls, 119);
+  assert.equal(result.updatedScore.runs, 151);
+});
+
+test("9 wickets accepts the tenth wicket", () => {
+  const result = calculateDelivery(
+    {
+      runs: 150,
+      wickets: 9,
+      legalBalls: 100,
+    },
+    delivery({ isWicket: true }),
+  );
+
+  assert.equal(result.updatedScore.wickets, 10);
+});
+
+test("10 wickets rejects another delivery", () => {
+  assert.throws(
+    () =>
+      calculateDelivery(
+        {
+          runs: 150,
+          wickets: 10,
+          legalBalls: 100,
+        },
+        delivery(),
+      ),
+    /Innings is already complete/,
+  );
+});
+
+test("invalid wicket count above 10 is rejected", () => {
+  assert.throws(
+    () =>
+      calculateDelivery(
+        {
+          runs: 150,
+          wickets: 11,
+          legalBalls: 100,
+        },
+        delivery(),
+      ),
+    /Invalid innings wicket count/,
+  );
+});
+
+test("invalid legal ball count above 120 is rejected", () => {
+  assert.throws(
+    () =>
+      calculateDelivery(
+        {
+          runs: 150,
+          wickets: 5,
+          legalBalls: 121,
+        },
+        delivery(),
+      ),
+    /Invalid innings legal-ball count/,
+  );
+});

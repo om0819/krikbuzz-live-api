@@ -29,6 +29,9 @@ export interface DeliveryResult {
   runRate: number;
 }
 
+const MAX_WICKETS = 10;
+const MAX_LEGAL_BALLS = 120;
+
 export function calculateDelivery(
   current: InningsScore,
   delivery: DeliveryInput,
@@ -41,10 +44,41 @@ export function calculateDelivery(
     delivery.extraRuns,
   ];
 
-  if (
-    values.some((value) => !Number.isInteger(value) || value < 0)
-  ) {
+  if (values.some((value) => !Number.isSafeInteger(value) || value < 0)) {
     throw new Error("Scores and delivery runs must be non-negative integers");
+  }
+
+  if (current.wickets > MAX_WICKETS) {
+    throw new Error("Invalid innings wicket count");
+  }
+
+  if (current.legalBalls > MAX_LEGAL_BALLS) {
+    throw new Error("Invalid innings legal-ball count");
+  }
+
+  if (current.wickets >= MAX_WICKETS) {
+    throw new Error("Innings is already complete: 10 wickets");
+  }
+
+  if (current.legalBalls >= MAX_LEGAL_BALLS) {
+    throw new Error("Innings is already complete: 20 overs");
+  }
+
+  if (typeof delivery.isWicket !== "boolean") {
+    throw new Error("isWicket must be a boolean");
+  }
+
+  const validExtraTypes: ExtraType[] = [
+    "NONE",
+    "WIDE",
+    "NO_BALL",
+    "BYE",
+    "LEG_BYE",
+    "PENALTY",
+  ];
+
+  if (!validExtraTypes.includes(delivery.extraType)) {
+    throw new Error("Invalid extra type");
   }
 
   if (
@@ -72,6 +106,10 @@ export function calculateDelivery(
 
   const wickets =
     current.wickets + (delivery.isWicket ? 1 : 0);
+
+  if (wickets > MAX_WICKETS) {
+    throw new Error("An innings cannot exceed 10 wickets");
+  }
 
   const runs = current.runs + totalRuns;
 

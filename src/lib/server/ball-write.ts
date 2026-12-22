@@ -35,7 +35,7 @@ export async function saveBall(input: SaveBallInput) {
 
   return prisma.$transaction(
     async (tx) => {
-      // Serialize writes for this match.
+      // Serialize all ball writes for this match.
       const lockedMatches = await tx.$queryRaw<
         Array<{ id: string; lastSeq: number }>
       >`
@@ -51,7 +51,7 @@ export async function saveBall(input: SaveBallInput) {
         throw new Error("Match not found");
       }
 
-      // Protect against duplicate delivery submissions.
+      // Idempotency: never persist the same client event twice.
       const existing = await tx.ballEvent.findUnique({
         where: {
           matchId_clientEventId: {
@@ -62,7 +62,10 @@ export async function saveBall(input: SaveBallInput) {
       });
 
       if (existing) {
-        return existing;
+        return {
+          ...existing,
+          created: false,
+        };
       }
 
       const innings = await tx.innings.findFirst({
@@ -76,7 +79,10 @@ export async function saveBall(input: SaveBallInput) {
         throw new Error("Innings not found for this match");
       }
 
-      if (innings.wickets >= 10) {
+      if (
+        innings.wickets >= 10 ||
+        innings.legalBalls >= 120
+      ) {
         throw new Error("Innings is already complete");
       }
 
@@ -132,7 +138,10 @@ export async function saveBall(input: SaveBallInput) {
         },
       });
 
-      return ball;
+      return {
+        ...ball,
+        created: true,
+      };
     },
     {
       isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,

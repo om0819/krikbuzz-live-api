@@ -5,6 +5,7 @@ import { saveBall } from "../server/ball-write.js";
 
 const DELIVERY_INTERVAL_MS = 2_000;
 const MAX_LEGAL_BALLS = 120;
+const MAX_WICKETS = 10;
 
 export type BallBroadcast = (ball: {
   id: string;
@@ -96,84 +97,118 @@ export class BallSimulator {
     }, Math.max(0, delay));
   }
 
-  
-private async getActiveInnings() {
-  const match = await prisma.match.findUnique({
-    where: { id: this.matchId },
-  });
+  /**
+   * Select or create the active innings.
+   *
+   * The Match row lock serializes innings transitions
+   * across concurrent application instances.
+   *
+   * Cycle N, Innings 1 -> Cycle N, Innings 2
+   * Cycle N, Innings 2 -> Cycle N+1, Innings 1
+   */
+  private async getActiveInnings() {
+    return prisma.$transaction(
+      async (tx) => {
+        // Serialize innings selection and creation per match.
+        const lockedMatches = await tx.$queryRaw<
+          Array<{
+            id: string;
+            homeTeam: string;
+            awayTeam: string;
+          }>
+        >`
+          SELECT id, "homeTeam", "awayTeam"
+          FROM "Match"
+          WHERE id = ${this.matchId}
+          FOR UPDATE
+        `;
 
-  if (!match) {
-    throw new Error("Match not found");
-  }
+        const match = lockedMatches[0];
 
-  const latest = await prisma.innings.findFirst({
-    where: { matchId: this.matchId },
-    orderBy: [
-      { cycleNumber: "desc" },
-      { inningsNumber: "desc" },
-    ],
-  });
+        if (!match) {
+          throw new Error("Match not found");
+        }
 
-  const cycleNumber = latest?.cycleNumber ?? 1;
+        // Always select the latest cycle and innings.
+        const latest = await tx.innings.findFirst({
+          where: {
+            matchId: this.matchId,
+          },
+          orderBy: [
+            { cycleNumber: "desc" },
+            { inningsNumber: "desc" },
+          ],
+        });
 
-  // Always finish innings 1 before starting innings 2.
-  for (const inningsNumber of [1, 2] as const) {
-    const innings = await prisma.innings.findUnique({
-      where: {
-        matchId_cycleNumber_inningsNumber: {
-          matchId: this.matchId,
-          cycleNumber,
-          inningsNumber,
-        },
+        // Initialize a match with no innings.
+        if (!latest) {
+          console.log("Starting cycle 1, innings 1");
+
+          return tx.innings.create({
+            data: {
+              matchId: this.matchId,
+              cycleNumber: 1,
+              inningsNumber: 1,
+              battingTeam: match.homeTeam,
+              bowlingTeam: match.awayTeam,
+            },
+          });
+        }
+
+        const isComplete =
+          latest.wickets >= MAX_WICKETS ||
+          latest.legalBalls >= MAX_LEGAL_BALLS;
+
+        // Continue the latest innings if it is incomplete.
+        if (!isComplete) {
+          return latest;
+        }
+
+        // First innings completed: create second innings.
+        if (latest.inningsNumber === 1) {
+          console.log(
+            `Starting cycle ${latest.cycleNumber}, innings 2`,
+          );
+
+          return tx.innings.create({
+            data: {
+              matchId: this.matchId,
+              cycleNumber: latest.cycleNumber,
+              inningsNumber: 2,
+              battingTeam: match.awayTeam,
+              bowlingTeam: match.homeTeam,
+            },
+          });
+        }
+
+        // Second innings completed: start a new cycle.
+        if (latest.inningsNumber === 2) {
+          const nextCycle = latest.cycleNumber + 1;
+
+          console.log(
+            `Starting new cycle ${nextCycle}, innings 1`,
+          );
+
+          return tx.innings.create({
+            data: {
+              matchId: this.matchId,
+              cycleNumber: nextCycle,
+              inningsNumber: 1,
+              battingTeam: match.homeTeam,
+              bowlingTeam: match.awayTeam,
+            },
+          });
+        }
+
+        throw new Error(
+          `Unexpected innings number ${latest.inningsNumber} in cycle ${latest.cycleNumber}`,
+        );
       },
-    });
-
-    if (
-      innings &&
-      innings.wickets < 10 &&
-      innings.legalBalls < MAX_LEGAL_BALLS
-    ) {
-      return innings;
-    }
-
-    if (!innings) {
-      const battingTeam =
-        inningsNumber === 1 ? match.homeTeam : match.awayTeam;
-
-      const bowlingTeam =
-        inningsNumber === 1 ? match.awayTeam : match.homeTeam;
-
-      console.log(
-        `Starting cycle ${cycleNumber}, innings ${inningsNumber}`,
-      );
-
-      return prisma.innings.create({
-        data: {
-          matchId: this.matchId,
-          cycleNumber,
-          inningsNumber,
-          battingTeam,
-          bowlingTeam,
-        },
-      });
-    }
+      {
+        timeout: 10_000,
+      },
+    );
   }
-
-  // Both innings in this cycle are complete.
-  const nextCycle = cycleNumber + 1;
-
-  console.log(`Starting new match cycle ${nextCycle}`);
-
-  return prisma.innings.create({
-    data: {
-      matchId: this.matchId,
-      cycleNumber: nextCycle,
-      inningsNumber: 1,
-      battingTeam: match.homeTeam,
-      bowlingTeam: match.awayTeam,
-    },
-  });
-}
 
   private async tick() {
     if (!this.running) return;
@@ -189,7 +224,8 @@ private async getActiveInnings() {
         ...delivery,
       });
 
-      if (!this.running) return;
+      // Never broadcast an already-persisted duplicate event.
+      if (!ball.created || !this.running) return;
 
       this.onBall({
         id: ball.id,
@@ -219,12 +255,13 @@ private async getActiveInnings() {
     } catch (error) {
       console.error("Simulator delivery failed:", error);
 
-      // Back off briefly after a failed database operation.
+      // Brief backoff after a failed database operation.
       this.nextDeliveryAt = Date.now() + 1_000;
     } finally {
       if (this.running) {
         const delay = this.nextDeliveryAt - Date.now();
 
+        // Avoid bursts when a database operation takes too long.
         if (delay < -DELIVERY_INTERVAL_MS) {
           this.nextDeliveryAt = Date.now();
         }
