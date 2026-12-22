@@ -7,6 +7,7 @@ const app = createApp();
 const httpServer = createServer(app);
 
 const io = new Server(httpServer, {
+  path: "/ws",
   cors: {
     origin: env.WEB_ORIGIN,
     methods: ["GET", "POST"],
