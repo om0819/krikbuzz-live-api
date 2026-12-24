@@ -3,26 +3,223 @@ import cors from "cors";
 import express from "express";
 import helmet from "helmet";
 import { z } from "zod";
+
+import { env } from "./config/env.js";
+import { createAccessToken } from "./auth/jwt.js";
+import { hashPassword, verifyPassword } from "./auth/password.js";
+import { requireAuth } from "./auth/middleware.js";
 import { prisma } from "./lib/prisma.js";
+
+const signupSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  email: z
+    .string()
+    .trim()
+    .email()
+    .max(254)
+    .transform((value) => value.toLowerCase()),
+  password: z
+    .string()
+    .min(8)
+    .refine(
+      (value) => Buffer.byteLength(value, "utf8") <= 72,
+      "Password must not exceed 72 bytes",
+    ),
+});
+
+const loginSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .email()
+    .max(254)
+    .transform((value) => value.toLowerCase()),
+  password: z.string().min(1),
+});
 
 export function createApp() {
   const app = express();
 
   app.disable("x-powered-by");
   app.use(helmet());
+
   app.use(
     cors({
-      origin: process.env.WEB_ORIGIN ?? "http://localhost:3000",
+      origin: env.WEB_ORIGIN,
     }),
   );
+
   app.use(express.json({ limit: "1mb" }));
 
-  // Health check
+  // ==========================================
+  // HEALTH CHECK
+  // ==========================================
+
   app.get("/api/health", (_request, response) => {
-    response.status(200).json({ status: "ok" });
+    response.status(200).json({
+      status: "ok",
+    });
   });
 
-  // List matches
+  // ==========================================
+  // AUTHENTICATION: SIGNUP
+  // ==========================================
+
+  app.post("/api/auth/signup", async (request, response) => {
+    const parsed = signupSchema.safeParse(request.body);
+
+    if (!parsed.success) {
+      response.status(400).json({
+        error: "Invalid signup details",
+        details: z.treeifyError(parsed.error),
+      });
+      return;
+    }
+
+    const { name, email, password } = parsed.data;
+
+    try {
+      const existingUser = await prisma.user.findUnique({
+        where: { email },
+        select: { id: true },
+      });
+
+      if (existingUser) {
+        response.status(409).json({
+          error: "An account with this email already exists",
+        });
+        return;
+      }
+
+      const passwordHash = await hashPassword(password);
+
+      const user = await prisma.user.create({
+        data: {
+          name,
+          email,
+          passwordHash,
+          role: "FAN",
+        },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+        },
+      });
+
+      const token = await createAccessToken({
+        userId: user.id,
+        role: user.role,
+      });
+
+      response.status(201).json({
+        token,
+        user,
+      });
+    } catch (error) {
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "P2002"
+      ) {
+        response.status(409).json({
+          error: "An account with this email already exists",
+        });
+        return;
+      }
+
+      console.error("Signup failed:", error);
+
+      response.status(500).json({
+        error: "Failed to create account",
+      });
+    }
+  });
+
+  // ==========================================
+  // AUTHENTICATION: LOGIN
+  // ==========================================
+
+  app.post("/api/auth/login", async (request, response) => {
+    const parsed = loginSchema.safeParse(request.body);
+
+    if (!parsed.success) {
+      response.status(400).json({
+        error: "Invalid login details",
+      });
+      return;
+    }
+
+    const { email, password } = parsed.data;
+
+    try {
+      const user = await prisma.user.findUnique({
+        where: { email },
+      });
+
+      if (!user) {
+        response.status(401).json({
+          error: "Invalid email or password",
+        });
+        return;
+      }
+
+      const passwordMatches = await verifyPassword(
+        password,
+        user.passwordHash,
+      );
+
+      if (!passwordMatches) {
+        response.status(401).json({
+          error: "Invalid email or password",
+        });
+        return;
+      }
+
+      const token = await createAccessToken({
+        userId: user.id,
+        role: user.role,
+      });
+
+      response.status(200).json({
+        token,
+        user: {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          role: user.role,
+        },
+      });
+    } catch (error) {
+      console.error("Login failed:", error);
+
+      response.status(500).json({
+        error: "Failed to login",
+      });
+    }
+  });
+
+  // ==========================================
+  // AUTHENTICATION: CURRENT USER
+  // Requires a valid Bearer token
+  // ==========================================
+
+  app.get(
+    "/api/auth/me",
+    requireAuth,
+    (request, response) => {
+      response.status(200).json({
+        user: request.authUser,
+      });
+    },
+  );
+
+  // ==========================================
+  // MATCHES: LIST ALL MATCHES
+  // ==========================================
+
   app.get("/api/matches", async (_request, response) => {
     try {
       const matches = await prisma.match.findMany({
@@ -38,10 +235,12 @@ export function createApp() {
           lastSeq: true,
           startedAt: true,
           innings: {
-            orderBy: {
-              inningsNumber: "asc",
-            },
+            orderBy: [
+              { cycleNumber: "asc" },
+              { inningsNumber: "asc" },
+            ],
             select: {
+              cycleNumber: true,
               inningsNumber: true,
               battingTeam: true,
               bowlingTeam: true,
@@ -53,16 +252,22 @@ export function createApp() {
         },
       });
 
-      response.status(200).json({ matches });
+      response.status(200).json({
+        matches,
+      });
     } catch (error) {
       console.error("Failed to fetch matches:", error);
+
       response.status(500).json({
         error: "Failed to fetch matches",
       });
     }
   });
 
-  // Fetch ball events after a sequence number
+  // ==========================================
+  // MATCHES: BALL-BY-BALL REPLAY
+  // ==========================================
+
   app.get("/api/matches/:id/balls", async (request, response) => {
     const matchId = request.params.id;
 
@@ -78,7 +283,8 @@ export function createApp() {
 
     if (!parsedSince.success) {
       response.status(400).json({
-        error: "Invalid since parameter. Expected a non-negative integer.",
+        error:
+          "Invalid since parameter. Expected a non-negative integer.",
       });
       return;
     }
@@ -126,9 +332,12 @@ export function createApp() {
         },
       });
 
-      response.status(200).json({ balls });
+      response.status(200).json({
+        balls,
+      });
     } catch (error) {
       console.error("Failed to fetch ball events:", error);
+
       response.status(500).json({
         error: "Failed to fetch ball events",
       });
