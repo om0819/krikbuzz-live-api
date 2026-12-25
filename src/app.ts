@@ -3,7 +3,7 @@ import cors from "cors";
 import express from "express";
 import helmet from "helmet";
 import { z } from "zod";
-
+import { predictionsRouter } from "./routes/predictions.js";
 import { env } from "./config/env.js";
 import { createAccessToken } from "./auth/jwt.js";
 import { hashPassword, verifyPassword } from "./auth/password.js";
@@ -50,6 +50,7 @@ export function createApp() {
   );
 
   app.use(express.json({ limit: "1mb" }));
+  app.use("/api/matches", predictionsRouter);
 
   // ==========================================
   // HEALTH CHECK

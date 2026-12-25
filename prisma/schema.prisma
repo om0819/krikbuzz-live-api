@@ -1,3 +1,4 @@
+
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
@@ -7,6 +8,10 @@ datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
 }
+
+// ==========================================
+// ENUMS
+// ==========================================
 
 enum UserRole {
   FAN
@@ -41,15 +46,32 @@ enum WicketType {
   OTHER
 }
 
+enum PredictionBucket {
+  ZERO_TO_FIVE
+  SIX_TO_TEN
+  ELEVEN_PLUS
+}
+
+// ==========================================
+// USER
+// ==========================================
+
 model User {
   id           String   @id @default(cuid())
   name         String
   email        String   @unique
   passwordHash String
   role         UserRole @default(FAN)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  predictions Prediction[]
 }
+
+// ==========================================
+// MATCH
+// ==========================================
 
 model Match {
   id        String      @id
@@ -59,12 +81,17 @@ model Match {
   status    MatchStatus @default(UPCOMING)
   lastSeq   Int         @default(0)
   startedAt DateTime?
-  createdAt DateTime    @default(now())
-  updatedAt DateTime    @updatedAt
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   innings    Innings[]
   ballEvents BallEvent[]
 }
+
+// ==========================================
+// INNINGS
+// ==========================================
 
 model Innings {
   id              String   @id @default(cuid())
@@ -73,42 +100,57 @@ model Innings {
   inningsNumber   Int
   battingTeam     String
   bowlingTeam     String
+
   runs            Int      @default(0)
   wickets         Int      @default(0)
   legalBalls      Int      @default(0)
+
   strikerId       String?
   nonStrikerId    String?
   currentBowlerId String?
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   match      Match       @relation(fields: [matchId], references: [id], onDelete: Cascade)
   ballEvents BallEvent[]
+  predictions Prediction[]
 
   @@unique([matchId, cycleNumber, inningsNumber])
   @@index([matchId])
 }
+
+// ==========================================
+// BALL EVENTS
+// ==========================================
 
 model BallEvent {
   id                String      @id @default(cuid())
   matchId           String
   inningsId         String
   cycleNumber       Int         @default(1)
+
   seq               Int
   clientEventId     String
+
   overNumber        Int
   ballNumber        Int
+
   batterId          String?
   bowlerId          String?
+
   batterRuns        Int         @default(0)
   extraRuns         Int         @default(0)
   extraType         ExtraType   @default(NONE)
+
   isWicket          Boolean     @default(false)
   wicketType        WicketType?
   dismissedBatterId String?
+
   isLegal           Boolean     @default(true)
-  occurredAt        DateTime    @default(now())
-  createdAt         DateTime    @default(now())
+
+  occurredAt DateTime @default(now())
+  createdAt  DateTime @default(now())
 
   match   Match   @relation(fields: [matchId], references: [id], onDelete: Cascade)
   innings Innings @relation(fields: [inningsId], references: [id], onDelete: Cascade)
@@ -117,4 +159,32 @@ model BallEvent {
   @@unique([matchId, clientEventId])
   @@index([matchId, seq])
   @@index([inningsId])
+}
+
+// ==========================================
+// PREDICTIONS
+// ==========================================
+
+model Prediction {
+  id              String           @id @default(cuid())
+  userId          String
+  inningsId       String
+  overNumber      Int
+
+  predictedBucket PredictionBucket
+  actualBucket    PredictionBucket?
+
+  points          Int              @default(0)
+  settledAt       DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  innings Innings @relation(fields: [inningsId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, inningsId, overNumber])
+  @@index([inningsId, overNumber])
+  @@index([userId])
+  @@index([points])
 }
