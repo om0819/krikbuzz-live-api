@@ -15,7 +15,7 @@ try {
 
   console.log("Connected Neon branch:", result[0]?.branch_id);
   console.log(
-    "Expected test branch: br-broad-wind-bihti3if",
+    "Expected test branch: br-winter-lake-birtncow",
   );
 } finally {
   await prisma.$disconnect();

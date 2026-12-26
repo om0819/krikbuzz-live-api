@@ -62,7 +62,7 @@ predictionsRouter.post(
     try {
       const result = await prisma.$transaction(
         async (tx) => {
-          // Serialize prediction submission against ball writes.
+          // Serialize prediction submissions against ball writes.
           const matches = await tx.$queryRaw<
             { id: string; status: string }[]
           >`
@@ -131,6 +131,25 @@ predictionsRouter.post(
             };
           }
 
+          // A wide or no-ball starts an over without
+          // increasing legalBalls. Therefore, inspect actual
+          // ball events to ensure the over has not started.
+          const existingBall = await tx.ballEvent.findFirst({
+            where: {
+              inningsId: activeInnings.id,
+              overNumber: over,
+            },
+            select: {
+              id: true,
+            },
+          });
+
+          if (existingBall) {
+            return {
+              error: "OVER_ALREADY_STARTED" as const,
+            };
+          }
+
           const prediction = await tx.prediction.create({
             data: {
               userId,
@@ -180,6 +199,10 @@ predictionsRouter.post(
             409,
             "Predictions are only accepted for the next upcoming over",
           ],
+          OVER_ALREADY_STARTED: [
+            409,
+            "Predictions are locked because this over has already started",
+          ],
         } as const;
 
         const [status, message] = errors[result.error];
@@ -206,10 +229,7 @@ predictionsRouter.post(
         return;
       }
 
-      console.error(
-        "Prediction submission failed:",
-        error,
-      );
+      console.error("Prediction submission failed:", error);
 
       response.status(500).json({
         error: "Failed to submit prediction",
@@ -303,10 +323,7 @@ predictionsRouter.get(
         leaderboard,
       });
     } catch (error) {
-      console.error(
-        "Leaderboard fetch failed:",
-        error,
-      );
+      console.error("Leaderboard fetch failed:", error);
 
       response.status(500).json({
         error: "Failed to fetch leaderboard",

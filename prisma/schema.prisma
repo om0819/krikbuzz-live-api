@@ -66,7 +66,8 @@ model User {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  predictions Prediction[]
+  predictions  Prediction[]
+  chatMessages ChatMessage[]
 }
 
 // ==========================================
@@ -85,8 +86,9 @@ model Match {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  innings    Innings[]
-  ballEvents BallEvent[]
+  innings      Innings[]
+  ballEvents   BallEvent[]
+  chatMessages ChatMessage[]
 }
 
 // ==========================================
@@ -112,8 +114,8 @@ model Innings {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  match      Match       @relation(fields: [matchId], references: [id], onDelete: Cascade)
-  ballEvents BallEvent[]
+  match       Match        @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  ballEvents  BallEvent[]
   predictions Prediction[]
 
   @@unique([matchId, cycleNumber, inningsNumber])
@@ -187,4 +189,23 @@ model Prediction {
   @@index([inningsId, overNumber])
   @@index([userId])
   @@index([points])
+}
+
+// ==========================================
+// CHAT MESSAGES
+// ==========================================
+
+model ChatMessage {
+  id        String   @id @default(cuid())
+  matchId   String
+  userId    String
+  text      String   @db.VarChar(500)
+
+  createdAt DateTime @default(now())
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([matchId, createdAt])
+  @@index([userId, createdAt])
 }

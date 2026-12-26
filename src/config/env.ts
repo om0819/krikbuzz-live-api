@@ -1,4 +1,3 @@
-
 import "dotenv/config";
 import { z } from "zod";
 
@@ -21,6 +20,15 @@ const envSchema = z.object({
   JWT_EXPIRES_IN: z
     .string()
     .default("7d"),
+
+  GROQ_API_KEY: z
+    .string()
+    .min(1)
+    .optional(),
+
+  GROQ_MODEL: z
+    .string()
+    .default("llama-3.3-70b-versatile"),
 });
 
 export const env = envSchema.parse(process.env);
