@@ -2,7 +2,7 @@
 import { createServer } from "node:http";
 import { EventEmitter } from "node:events";
 import { Server } from "socket.io";
-
+import { chatBus } from "./lib/realtime/chat-bus.js";
 import { createApp } from "./app.js";
 import { env } from "./config/env.js";
 import { prisma } from "./lib/prisma.js";
@@ -24,6 +24,11 @@ const ballBus = new EventEmitter();
 
 // Each connected socket has its own listener.
 ballBus.setMaxListeners(0);
+
+// Broadcast persisted chat messages to the relevant match room.
+chatBus.on("chat", (message) => {
+  io.to(`match:${message.matchId}`).emit("chat", message);
+});
 
 // Create exactly one simulator instance in this process.
 const simulator = new BallSimulator("demo", (ball) => {
@@ -82,6 +87,7 @@ io.on("connection", async (socket) => {
       socket.emit("ball", event);
       lastDeliveredSeq = seq;
     };
+    await socket.join(`match:${matchId}`);
 
     // Subscribe before querying history to avoid missing new events.
     ballBus.on("ball", handleBall);

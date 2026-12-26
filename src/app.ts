@@ -9,6 +9,7 @@ import { createAccessToken } from "./auth/jwt.js";
 import { hashPassword, verifyPassword } from "./auth/password.js";
 import { requireAuth } from "./auth/middleware.js";
 import { prisma } from "./lib/prisma.js";
+import { chatRouter } from "./routes/chat.js";
 
 const signupSchema = z.object({
   name: z.string().trim().min(2).max(80),
@@ -51,6 +52,7 @@ export function createApp() {
 
   app.use(express.json({ limit: "1mb" }));
   app.use("/api/matches", predictionsRouter);
+  app.use("/api/matches", chatRouter);
 
   // ==========================================
   // HEALTH CHECK
