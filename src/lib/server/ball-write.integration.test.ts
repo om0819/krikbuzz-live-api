@@ -67,6 +67,15 @@ test("completed over settles predictions and awards correct points", async () =>
     ),
   );
 
+  // Explicitly verify that all three users exist.
+  assert.equal(users.length, 3);
+
+  const [fanA, fanB, fanC] = users;
+
+  assert.ok(fanA);
+  assert.ok(fanB);
+  assert.ok(fanC);
+
   userIds.push(...users.map((user) => user.id));
 
   // Create a dedicated live match.
@@ -96,19 +105,19 @@ test("completed over settles predictions and awards correct points", async () =>
   await prisma.prediction.createMany({
     data: [
       {
-        userId: users[0].id,
+        userId: fanA.id,
         inningsId,
         overNumber: 1,
         predictedBucket: "ZERO_TO_FIVE",
       },
       {
-        userId: users[1].id,
+        userId: fanB.id,
         inningsId,
         overNumber: 1,
         predictedBucket: "SIX_TO_TEN",
       },
       {
-        userId: users[2].id,
+        userId: fanC.id,
         inningsId,
         overNumber: 1,
         predictedBucket: "ELEVEN_PLUS",
@@ -170,9 +179,9 @@ test("completed over settles predictions and awards correct points", async () =>
     ]),
   );
 
-  assert.equal(pointsByUser.get(users[0].id), 10);
-  assert.equal(pointsByUser.get(users[1].id), 3);
-  assert.equal(pointsByUser.get(users[2].id), 0);
+  assert.equal(pointsByUser.get(fanA.id), 10);
+  assert.equal(pointsByUser.get(fanB.id), 3);
+  assert.equal(pointsByUser.get(fanC.id), 0);
 
   for (const prediction of predictions) {
     assert.equal(
@@ -209,9 +218,9 @@ test("completed over settles predictions and awards correct points", async () =>
     ]),
   );
 
-  assert.equal(leaderboardPoints.get(users[0].id), 10);
-  assert.equal(leaderboardPoints.get(users[1].id), 3);
-  assert.equal(leaderboardPoints.get(users[2].id), 0);
+  assert.equal(leaderboardPoints.get(fanA.id), 10);
+  assert.equal(leaderboardPoints.get(fanB.id), 3);
+  assert.equal(leaderboardPoints.get(fanC.id), 0);
 
   // Replay the same delivery. It must be idempotent.
   const replay = await saveBall(finalBallInput);

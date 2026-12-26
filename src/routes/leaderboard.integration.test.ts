@@ -1,6 +1,7 @@
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { createServer, type Server } from "node:http";
 import { randomUUID } from "node:crypto";
 
 import { createApp } from "../app.js";
@@ -16,17 +17,18 @@ const suffix = randomUUID();
 const matchId = `leaderboard-test-${suffix}`;
 
 const emails = [
-  `leader-a-${suffix}@example.test`,
-  `leader-b-${suffix}@example.test`,
-  `leader-c-${suffix}@example.test`,
+  `leaderboard-a-${suffix}@example.test`,
+  `leaderboard-b-${suffix}@example.test`,
+  `leaderboard-c-${suffix}@example.test`,
 ];
 
 const userIds: string[] = [];
 
-let server: ReturnType<ReturnType<typeof createApp>["listen"]> | undefined;
+let server: Server | undefined;
+let baseUrl: string | undefined;
 
 after(async () => {
-  if (server) {
+  if (server?.listening) {
     await new Promise<void>((resolve, reject) => {
       server!.close((error) => {
         if (error) reject(error);
@@ -64,9 +66,18 @@ test("leaderboard returns correct points, counts and deterministic ranks", async
     ),
   );
 
+  // Explicitly verify all three users exist.
+  assert.equal(users.length, 3);
+
+  const [fanA, fanB, fanC] = users;
+
+  assert.ok(fanA);
+  assert.ok(fanB);
+  assert.ok(fanC);
+
   userIds.push(...users.map((user) => user.id));
 
-  // Create an isolated live match.
+  // Create a dedicated match.
   await prisma.match.create({
     data: {
       id: matchId,
@@ -86,13 +97,14 @@ test("leaderboard returns correct points, counts and deterministic ranks", async
     },
   });
 
-  // Fan A: 10 points.
-  // Fan B: 3 + 10 = 13 points.
-  // Fan C: 10 points.
+  // Create predictions:
+  // Fan A = 10 points (1 prediction)
+  // Fan B = 13 points (2 predictions)
+  // Fan C = 10 points (1 prediction)
   await prisma.prediction.createMany({
     data: [
       {
-        userId: users[0].id,
+        userId: fanA.id,
         inningsId: innings.id,
         overNumber: 1,
         predictedBucket: "ZERO_TO_FIVE",
@@ -101,7 +113,7 @@ test("leaderboard returns correct points, counts and deterministic ranks", async
         settledAt: new Date(),
       },
       {
-        userId: users[1].id,
+        userId: fanB.id,
         inningsId: innings.id,
         overNumber: 1,
         predictedBucket: "SIX_TO_TEN",
@@ -110,7 +122,7 @@ test("leaderboard returns correct points, counts and deterministic ranks", async
         settledAt: new Date(),
       },
       {
-        userId: users[1].id,
+        userId: fanB.id,
         inningsId: innings.id,
         overNumber: 2,
         predictedBucket: "ZERO_TO_FIVE",
@@ -119,7 +131,7 @@ test("leaderboard returns correct points, counts and deterministic ranks", async
         settledAt: new Date(),
       },
       {
-        userId: users[2].id,
+        userId: fanC.id,
         inningsId: innings.id,
         overNumber: 1,
         predictedBucket: "ZERO_TO_FIVE",
@@ -130,31 +142,42 @@ test("leaderboard returns correct points, counts and deterministic ranks", async
     ],
   });
 
-  // Start the API without starting the simulator.
+  // Start an ephemeral HTTP server.
   const app = createApp();
-  server = app.listen(0);
+  server = createServer(app);
 
   await new Promise<void>((resolve, reject) => {
-    server!.once("listening", resolve);
     server!.once("error", reject);
+
+    server!.listen(0, "127.0.0.1", () => {
+      const address = server!.address();
+
+      if (!address || typeof address === "string") {
+        reject(new Error("Failed to obtain test server address"));
+        return;
+      }
+
+      baseUrl = `http://127.0.0.1:${address.port}`;
+      resolve();
+    });
   });
 
-  const address = server.address();
+  assert.ok(baseUrl);
 
-  if (!address || typeof address === "string") {
-    throw new Error("Could not determine test server port");
-  }
-
+  // Request the leaderboard endpoint.
   const response = await fetch(
-    `http://127.0.0.1:${address.port}/api/matches/${matchId}/leaderboard`,
+    `${baseUrl}/api/matches/${matchId}/leaderboard`,
   );
 
   assert.equal(response.status, 200);
 
-  const body = await response.json() as {
+  const body = (await response.json()) as {
     leaderboard: Array<{
       rank: number;
-      user: { id: string; name: string } | null;
+      user: {
+        id: string;
+        name: string;
+      };
       points: number;
       predictions: number;
     }>;
@@ -162,10 +185,9 @@ test("leaderboard returns correct points, counts and deterministic ranks", async
 
   const leaderboard = body.leaderboard;
 
-  // Three fans should appear.
   assert.equal(leaderboard.length, 3);
 
-  // Correct aggregate totals, highest first.
+  // Fan B has the highest score.
   assert.deepEqual(
     leaderboard.map((entry) => entry.points),
     [13, 10, 10],
@@ -177,28 +199,30 @@ test("leaderboard returns correct points, counts and deterministic ranks", async
     [1, 2, 3],
   );
 
-  // Tied fans are ordered deterministically by userId.
-  const tiedUsers = leaderboard.slice(1, 3);
+  // Tied fans must have deterministic userId ordering.
+  const tiedFans = leaderboard.slice(1, 3);
 
   assert.deepEqual(
-    tiedUsers.map((entry) => entry.user?.id),
-    [users[0].id, users[2].id].sort(),
+    tiedFans.map((entry) => entry.user.id),
+    [fanA.id, fanC.id].sort(),
   );
 
-  // Fan B has two predictions totaling 13 points.
-  const fanB = leaderboard.find(
-    (entry) => entry.user?.id === users[1].id,
+  // Verify Fan B's aggregate.
+  const fanBEntry = leaderboard.find(
+    (entry) => entry.user?.id === fanB.id,
   );
 
-  assert.ok(fanB);
-  assert.equal(fanB.points, 13);
-  assert.equal(fanB.predictions, 2);
+  assert.ok(fanBEntry);
+  assert.equal(fanBEntry.points, 13);
+  assert.equal(fanBEntry.predictions, 2);
 
-  // All user names should be returned.
-  assert.ok(
-    leaderboard.every(
-      (entry) =>
-        entry.user?.name.startsWith("Leaderboard Test Fan"),
-    ),
+  // Verify all expected users are present.
+  assert.deepEqual(
+    leaderboard.map((entry) => entry.user.name).sort(),
+    [
+      "Leaderboard Test Fan 1",
+      "Leaderboard Test Fan 2",
+      "Leaderboard Test Fan 3",
+    ].sort(),
   );
 });
