@@ -119,6 +119,20 @@ chatRouter.get("/:id/chat", async (request, response) => {
 chatRouter.post(
   "/:id/chat",
   requireAuth,
+  (request,response,next)=>{
+    const parsed = messageSchema.safeParse(request.body);
+
+    if (!parsed.success) {
+      response.status(400).json({
+        error: "Invalid message",
+        details: z.treeifyError(parsed.error),
+      });
+      return;
+    }
+
+    response.locals.message=parsed.data.text;
+    next();
+  },
   limit("chat", 5, 10000),
   async (request, response) => {
     const matchId = getMatchId(request.params.id);
@@ -146,16 +160,7 @@ chatRouter.post(
       return;
     }
 
-    const parsed = messageSchema.safeParse(request.body);
-
-    if (!parsed.success) {
-      response.status(400).json({
-        error: "Invalid message",
-        details: z.treeifyError(parsed.error),
-      });
-      return;
-    }
-
+    const text = response.locals.message as string;
     try {
       const match = await prisma.match.findUnique({
         where: { id: matchId },
@@ -172,7 +177,7 @@ chatRouter.post(
       let moderation;
 
       try {
-        moderation = await moderateChatMessage(parsed.data.text);
+        moderation = await moderateChatMessage(text);
       } catch {
         response.status(503).json({
           error: "Chat moderation is temporarily unavailable",
@@ -193,7 +198,7 @@ chatRouter.post(
         data: {
           matchId,
           userId: user.id,
-          text: parsed.data.text,
+          text: text,
         },
         select: {
           id: true,

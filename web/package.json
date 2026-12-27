@@ -1,0 +1,28 @@
+{
+  "name": "workspace",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "node test.js",
+    "dev": "vite --port 3000",
+    "build": "vite build"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@fontsource/barlow": "^6.0.0",
+    "@fontsource/barlow-condensed": "^6.0.0",
+    "flag-icons": "^7.10.0",
+    "lucide": "^1.96.0",
+    "playwright-core": "^1.66.1",
+    "socket.io-client": "^4.8.4",
+    "vite": "^8.4.6"
+  },
+  "devDependencies": {
+    "prettier": "^3.10.3",
+    "socket.io": "^4.8.4"
+  }
+}

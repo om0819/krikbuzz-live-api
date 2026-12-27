@@ -9,6 +9,10 @@ globalThis.fetch = async (url, opts) => {
         approved: !opts.body.includes("blocked"),
         reason: "mock",
       })
-    : "0";
+    : request.messages[0].content.startsWith("Write one concise")
+      ? JSON.parse(request.messages[1].content)
+          .map((options) => options[0])
+          .join("")
+      : "0";
   return Response.json({ choices: [{ message: { content } }] });
 };

@@ -196,6 +196,7 @@ export async function saveBall(input: SaveBallInput) {
             })
           : null;
 
+      if (first && input.matchId === "demo" && innings.runs > first.runs) throw new Error("Already chased");
       if (first && first.wickets < 10 && first.legalBalls < 120) {
         throw new Error("First innings unfinished");
       }
@@ -277,7 +278,7 @@ export async function saveBall(input: SaveBallInput) {
         data: {
           lastSeq: seq,
           ...(input.simulated
-            ? { nextTick: new Date(match.now.getTime() + 2000) }
+            ? { nextTick: new Date(match.now.getTime() + 1800) }
             : {}),
         },
       });
@@ -324,7 +325,7 @@ export async function saveBall(input: SaveBallInput) {
               data: {
                 status: "LIVE",
                 simulating: true,
-                nextTick: new Date(match.now.getTime() + 2000),
+                nextTick: new Date(match.now.getTime() + 1800),
               },
             });
           } else {

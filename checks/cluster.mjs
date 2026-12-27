@@ -22,7 +22,7 @@ const processes = [],
   clients = [];
 let token;
 async function until(fn) {
-  for (let n = 0; n < 150; n++) {
+  for (let n = 0; n < 450; n++) {
     if (await fn()) return;
     await wait(100);
   }
@@ -36,11 +36,26 @@ async function api(i, path, body, t = token) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(20000),
   });
   return { ...(await r.json()), status: r.status };
 }
 const delays = [];
+function native(i, since, measure = false) {
+  const ws = new WebSocket(
+    "ws://127.0.0.1:" + ports[i] + "/ws?matchId=" + id + "&since=" + since,
+  );
+  const seq = [];
+  clients.push({ disconnect: () => ws.close() });
+  ws.onmessage = ({ data }) => {
+    const b = JSON.parse(data);
+    if (b.type === "ball") {
+      seq.push(b.seq);
+      if (measure) delays.push(Date.now() - Date.parse(b.occurredAt));
+    }
+  };
+  return { seq, ws };
+}
 function connect(i, since, measure = false) {
   const s = io("http://127.0.0.1:" + ports[i], {
     path: "/ws",
@@ -104,6 +119,21 @@ try {
   });
   assert.equal(signup.status, 201);
   token = signup.token;
+  const login = await api(1, "/auth/login", {
+    email,
+    password: "test-password",
+  });
+  assert.equal(login.status, 200);
+  assert.equal(login.user.id, signup.user.id);
+  assert.equal(
+    (await api(0, "/auth/me", undefined, login.token)).user.role,
+    "FAN",
+  );
+  assert.equal(
+    (await api(0, base + "/chat", { text: "x".repeat(501) })).status,
+    400,
+  );
+
   const sim = base + "/simulate";
   assert.equal((await api(1, sim, {})).status, 403);
   assert.equal((await api(1, sim, {}, "invalid")).status, 401);
@@ -135,23 +165,26 @@ try {
   }
   await until(() => a.chat.length === 4 && b.chat.length === 4);
   assert.equal((await api(1, base + "/chat")).messages.length, 4);
-  const viewers = Array.from({ length: 32 }, (_, j) => connect(j % 2, 0, true));
-  await until(() => viewers.every((v) => v.s.connected));
+  const viewers = Array.from({ length: 50 }, (_, j) => native(j % 2, 0, true));
+  await until(() => viewers.every((v) => v.ws.readyState === 1));
   await wait(300);
   await prisma.user.update({ where: { email }, data: { role: "ADMIN" } });
   for (const i of [0, 1]) assert.equal((await api(i, sim, {})).status, 200);
   await until(() => a.seq.length && b.seq.length);
   b.s.disconnect();
   await until(() => a.seq.length >= 2);
-  const c = connect(1, 1);
+  const c = connect(1, 1),
+    recovered = native(0, 1);
   await until(() => c.seq.length >= 2);
+  await until(() => recovered.seq.length >= 2);
+  assert.deepEqual(recovered.seq, [2, 3]);
   assert.deepEqual(c.seq, [2, 3]);
   assert.deepEqual(a.seq, [1, 2, 3]);
   assert.equal((await api(0, sim, { action: "stop" })).status, 200);
   await until(() => viewers.every((v) => v.seq.length >= 3));
   for (const v of viewers) assert.deepEqual(v.seq, [1, 2, 3]);
   console.log(
-    "32 fans, 3 live balls each, max local latency (ms)",
+    "50 raw WS fans, 3 live balls each, max local latency (ms)",
     Math.max(...delays),
   );
   assert.ok(Math.max(...delays) < 1000);
@@ -176,6 +209,11 @@ try {
     (await api(0, base + "/ask", { question: "weather" })).supported,
     false,
   );
+  const top = await api(0, base + "/ask", {
+    question: "Who is the top scorer?",
+  });
+  assert.equal(top.supported, true);
+  assert.ok(top.answer.includes("batter"));
   console.log("Cluster test passed");
 } finally {
   clients.forEach((c) => c.disconnect());

@@ -8,17 +8,22 @@
   },
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "build": "prisma generate && tsc -p tsconfig.json && node checks/copy-engine.mjs",
+    "build": "prisma generate && tsc -p tsconfig.json && node checks/copy-engine.mjs && npm --prefix web run build",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "tsx --test src/lib/*/*.test.ts src/routes/*.test.ts",
     "test:watch": "tsx --test --watch src/lib/cricket/scoring.test.ts",
     "test:cluster": "node checks/cluster.mjs",
-    "db:deploy": "prisma migrate deploy"
+    "db:deploy": "prisma migrate deploy",
+    "setup": "npm ci --include=dev && npm --prefix web ci --include=dev",
+    "test:demo": "node checks/demo.mjs",
+    "test:web": "npm --prefix web test",
+    "test:all": "npm run build && npm test && npm run test:cluster && npm run test:demo && npm run test:web"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",
     "@socket.io/redis-adapter": "^8.3.0",
+    "@types/ws": "^8.18.2",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
@@ -27,9 +32,10 @@
     "helmet": "^8.1.0",
     "ioredis": "^6.2.0",
     "jose": "^6.3.1",
-    "redis": "^6.4.0",
     "socket.io": "^4.8.1",
-    "zod": "^4.0.0"
+    "ws": "^8.23.4",
+    "zod": "^4.0.0",
+    "redis": "^6.4.0"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",

@@ -51,7 +51,15 @@ export function createApp() {
       z.coerce.number().int().min(1).max(5).parse(process.env.TRUST_PROXY_HOPS),
     );
   app.disable("x-powered-by");
-  app.use(helmet());
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          upgradeInsecureRequests: env.NODE_ENV === "production" ? [] : null,
+        },
+      },
+    }),
+  );
 
   app.use(
     cors({
@@ -254,7 +262,8 @@ export function createApp() {
           simulating: true,
           startedAt: true,
           innings: {
-            orderBy: [{ cycleNumber: "asc" }, { inningsNumber: "asc" }],
+            orderBy: [{ cycleNumber: "desc" }, { inningsNumber: "desc" }],
+            take: 4,
             select: {
               cycleNumber: true,
               inningsNumber: true,
@@ -272,12 +281,13 @@ export function createApp() {
 
       response.status(200).json({
         matches: matches.map((m) => {
-          const innings = frames(m.innings);
+          const innings = frames(m.innings.reverse());
           return {
             ...m,
             venue: m.venue ?? "Venue unavailable",
             innings,
-            summary: innings.at(-1)?.summary ?? null,
+            summary:
+              [...innings].reverse().find((i) => i.summary)?.summary ?? null,
           };
         }),
       });
@@ -375,12 +385,11 @@ export function createApp() {
     console.error(
       JSON.stringify({ status, method: req.method, code: err.code }),
     );
-    res
-      .status(status)
-      .json({
-        error: status === 500 ? "Internal server error" : "Invalid body",
-      });
+    res.status(status).json({
+      error: status === 500 ? "Internal server error" : "Invalid body",
+    });
   };
   app.use(errors);
+  app.use(express.static("web/dist"));
   return app;
 }

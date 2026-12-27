@@ -1,3 +1,5 @@
+import { WebSocketServer, WebSocket } from "ws";
+import { startDemo } from "./demo.js";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { Server } from "socket.io";
@@ -13,11 +15,72 @@ import { saveBall } from "./lib/server/ball-write.js";
 const server = createServer(createApp());
 const io = new Server(server, {
   path: "/ws",
+  destroyUpgrade: false,
   cors: { origin: env.WEB_ORIGIN },
   maxHttpBufferSize: 16384,
 });
 if (redis) io.adapter(createAdapter(redis, subscribe(), { key: "krikbuzz" }));
-chatBus.on("chat", (m) => io.to("match:" + m.matchId).emit("chat", m));
+const raw = new WebSocketServer({ noServer: true, maxPayload: 16384 });
+const peers = new Map<string, WebSocket>();
+function send(ws: WebSocket, value: unknown) {
+  if (ws.bufferedAmount > 4 * 1024 * 1024) return ws.terminate();
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(value));
+}
+function rawBroadcast(id: string, data: object) {
+  for (const sid of feeds.get(id)?.cursors.keys() ?? []) {
+    const ws = peers.get(sid);
+    if (ws) send(ws, data);
+  }
+}
+io.on("native", (id: string, data: object) => rawBroadcast(id, data));
+function publish(id: string, type: string, data: object) {
+  io.to("match:" + id).emit(type, data);
+  const value = { ...data, type };
+  rawBroadcast(id, value);
+  if (redis) io.serverSideEmit("native", id, value);
+}
+chatBus.on("chat", (m) => publish(m.matchId, "chat", m));
+server.on("upgrade", (request, socket, head) => {
+  const url = new URL(request.url ?? "/", "http://localhost");
+  if (url.pathname === "/ws/" && url.searchParams.has("EIO")) return;
+  if (!["/ws", "/ws/"].includes(url.pathname) || draining)
+    return socket.destroy();
+  raw.handleUpgrade(request, socket, head, (ws) => {
+    const sid = randomUUID();
+    ws.on("error", () => ws.terminate());
+    const id = url.searchParams.get("matchId"),
+      cursor = url.searchParams.get("since") ?? "0";
+    if (
+      !id ||
+      id.length > 128 ||
+      !/^\d+$/.test(cursor) ||
+      !Number.isSafeInteger(+cursor)
+    )
+      return ws.close(1008);
+    void prisma.match
+      .findUnique({ where: { id }, select: { lastSeq: true } })
+      .then((match) => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        if (!match || +cursor > match.lastSeq) return ws.close(1008);
+        peers.set(sid, ws);
+        const feed = feeds.get(id) ?? {
+          cursors: new Map<string, number>(),
+          busy: false,
+          again: false,
+        };
+        feeds.set(id, feed);
+        feed.cursors.set(sid, +cursor);
+        ws.once("close", () => {
+          peers.delete(sid);
+          feed.cursors.delete(sid);
+          if (!feed.cursors.size) feeds.delete(id);
+        });
+        void pump(id);
+      })
+      .catch(() => ws.close(1011));
+  });
+});
+
 // Redis carries wakeups. Each process reads a single ordered DB stream per
 // match for connected fans. A periodic check repairs dropped notifications.
 type Feed = { cursors: Map<string, number>; busy: boolean; again: boolean };
@@ -37,6 +100,7 @@ async function pump(id: string) {
       for (const cursor of feed.cursors.values())
         since = Math.min(cursor, since);
       if (!Number.isFinite(since)) break;
+      const recipients = [...feed.cursors.keys()];
       const rows = await prisma.ballEvent.findMany({
         where: { matchId: id, seq: { gt: since } },
         orderBy: { seq: "asc" },
@@ -44,11 +108,19 @@ async function pump(id: string) {
       });
       for (const row of rows) {
         const { clientEventId, ...ball } = row;
-        for (const [sid, cursor] of feed.cursors) {
+        for (const sid of recipients) {
+          const cursor = feed.cursors.get(sid);
+          if (cursor === undefined) continue;
           if (row.seq <= cursor) continue;
-          io.sockets.sockets
-            .get(sid)
-            ?.emit("ball", {
+          const ws = peers.get(sid);
+          if (ws)
+            send(ws, {
+              type: "ball",
+              ...ball,
+              commentary: ball.commentary ?? line(row),
+            });
+          else
+            io.sockets.sockets.get(sid)?.emit("ball", {
               type: "ball",
               ...ball,
               commentary: ball.commentary ?? line(row),
@@ -107,7 +179,7 @@ io.on("connection", async (socket) => {
 });
 const repair = setInterval(() => {
   for (const id of feeds.keys()) void pump(id);
-}, 5000);
+}, 2500);
 const tasks = new Set<Promise<void>>();
 async function tick() {
   const matches = await prisma.match.findMany({
@@ -117,12 +189,15 @@ async function tick() {
       OR: [{ nextTick: null }, { nextTick: { lte: new Date() } }],
     },
     include: {
-      innings: { orderBy: [{ cycleNumber: "asc" }, { inningsNumber: "asc" }] },
+      innings: {
+        orderBy: [{ cycleNumber: "desc" }, { inningsNumber: "desc" }],
+        take: 2,
+      },
     },
   });
   for (const m of matches) {
     if (draining) return;
-    const i = frames(m.innings).at(-1);
+    const i = frames(m.innings.reverse()).at(-1);
     if (!i) continue;
     const chance = Math.random(),
       wide = chance < 0.05,
@@ -159,7 +234,7 @@ async function tick() {
       const task = narrate(
         b,
         "inningsComplete" in b && !!b.inningsComplete,
-        (event) => io.to("match:" + m.id).emit("insight", event),
+        (event) => publish(m.id, "insight", event),
       ).catch(() => console.error("Insight persistence failed"));
       tasks.add(task);
       void task.finally(() => tasks.delete(task));
@@ -183,11 +258,8 @@ async function loop() {
 }
 let running: Promise<void> = Promise.resolve();
 await prisma.$connect();
-if (process.env.AUTO_SIMULATE_DEMO === "true")
-  await prisma.match.updateMany({
-    where: { id: "demo", status: "LIVE" },
-    data: { simulating: true },
-  });
+if (env.NODE_ENV !== "test" || process.env.AUTO_SIMULATE_DEMO === "true")
+  await startDemo();
 server.on("request", (req, res) => {
   const started = Date.now();
   res.once("finish", () => {
@@ -213,6 +285,8 @@ async function shutdown() {
   setTimeout(() => process.exit(1), 30000).unref();
   await running;
   await Promise.allSettled(tasks);
+  for (const ws of raw.clients) ws.terminate();
+  raw.close();
   await io.close();
   subscriber?.disconnect();
   redis?.disconnect();

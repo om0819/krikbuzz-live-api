@@ -56,7 +56,7 @@ export async function moderateChatMessage(
     const completion = await groq.chat.completions.create({
       model: env.GROQ_MODEL,
       temperature: 0,
-      max_completion_tokens: 150,
+      max_completion_tokens: 1024,
       response_format: {
         type: "json_schema",
         json_schema: {

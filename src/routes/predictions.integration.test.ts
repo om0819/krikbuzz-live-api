@@ -1,3 +1,4 @@
+import { redis } from "../infra.js";
 
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
@@ -66,6 +67,7 @@ after(async () => {
   }
 
   await prisma.$disconnect();
+  redis?.disconnect();
 });
 
 test("prediction is locked after a wide starts the over", async () => {
