@@ -1,3 +1,4 @@
+import { retryDb, aiFailure } from "./recovery.js";
 import { Router } from "express";
 import { z } from "zod";
 import Groq from "groq-sdk";
@@ -9,7 +10,7 @@ import { limit } from "./infra.js";
 import { requireAuth, requireAdmin } from "./auth/middleware.js";
 
 const groq = env.GROQ_API_KEY
-  ? new Groq({ apiKey: env.GROQ_API_KEY, maxRetries: 0, timeout: 5000 })
+  ? new Groq({ apiKey: env.GROQ_API_KEY, maxRetries: 0, timeout: 12000 })
   : null;
 // Only allow a choice among factual renderings. Never serve free-form model output.
 async function choose(
@@ -65,9 +66,10 @@ export function score(i: Innings) {
 }
 // Constrain the model to a small grammar of fragments derived solely from this ball.
 // A timeout, invented fact or invalid composition falls back to the score record.
+let retryAfter = 0;
 async function deliveryText(b: BallEvent) {
   const fallback = line(b);
-  if (!groq) return fallback;
+  if (!groq || Date.now() < retryAfter) return fallback;
   const openers = [
     "Over " + b.overNumber + ", ball " + b.ballNumber + ": ",
     (b.bowlerId ?? "Bowler") + " to " + (b.batterId ?? "batter") + " — ",
@@ -114,8 +116,11 @@ async function deliveryText(b: BallEvent) {
     for (const a of openers)
       for (const d of details)
         for (const e of endings) if (candidate === a + d + e) return candidate;
-  } catch {
-    console.warn("Delivery commentary unavailable");
+  } catch (error) {
+    const failure = aiFailure(error);
+    if (Date.now() >= retryAfter)
+      console.warn("Groq commentary fallback", failure);
+    retryAfter = Date.now() + failure.cooldown * 1000;
   }
   return fallback;
 }
@@ -125,7 +130,9 @@ export async function narrate(
   emit: (e: object) => void,
 ) {
   const commentary = await deliveryText(b);
-  await prisma.ballEvent.update({ where: { id: b.id }, data: { commentary } });
+  await retryDb(() =>
+    prisma.ballEvent.update({ where: { id: b.id }, data: { commentary } }),
+  );
   emit({ matchId: b.matchId, seq: b.seq, commentary });
   if (complete) {
     const i = await prisma.innings.findUniqueOrThrow({

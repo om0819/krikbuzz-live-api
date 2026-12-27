@@ -1,3 +1,4 @@
+import { retryDb, dbCode } from "./recovery.js";
 import { WebSocketServer, WebSocket } from "ws";
 import { startDemo } from "./demo.js";
 import { createServer } from "node:http";
@@ -81,7 +82,7 @@ server.on("upgrade", (request, socket, head) => {
   });
 });
 
-// Redis carries wakeups. Each process reads a single ordered DB stream per
+// Live events are published only after commit. Each process reads a single ordered DB stream per
 // match for connected fans. A periodic check repairs dropped notifications.
 type Feed = { cursors: Map<string, number>; busy: boolean; again: boolean };
 const feeds = new Map<string, Feed>();
@@ -136,6 +137,32 @@ async function pump(id: string) {
     feed.busy = false;
   }
 }
+// Fast path for contiguous live events only. A lagging client must drain
+// ordered database history before advancing past a gap.
+type Delivery = {
+  matchId: string;
+  seq: number;
+  type: "ball";
+  [key: string]: unknown;
+};
+function deliver(event: Delivery) {
+  const feed = feeds.get(event.matchId);
+  if (!feed) return;
+  let gap = false;
+  for (const [sid, cursor] of feed.cursors) {
+    if (event.seq <= cursor) continue;
+    if (event.seq !== cursor + 1) {
+      gap = true;
+      continue;
+    }
+    const ws = peers.get(sid);
+    if (ws) send(ws, event);
+    else io.sockets.sockets.get(sid)?.emit("ball", event);
+    feed.cursors.set(sid, event.seq);
+  }
+  if (gap) void pump(event.matchId);
+}
+io.on("committedDelivery", (event: Delivery) => deliver(event));
 io.on("wake", (id: string) => void pump(id));
 io.on("connection", async (socket) => {
   const { matchId: id, since = "0" } = socket.handshake.query;
@@ -195,6 +222,7 @@ async function tick() {
       },
     },
   });
+  const started = performance.now();
   for (const m of matches) {
     if (draining) return;
     const i = frames(m.innings.reverse()).at(-1);
@@ -204,33 +232,52 @@ async function tick() {
       noBall = chance >= 0.05 && chance < 0.08,
       wicket = chance >= 0.08 && chance < 0.13;
     try {
-      const b = await saveBall({
-        matchId: m.id,
-        inningsId: i.id,
-        simulated: true,
-        clientEventId: randomUUID(),
-        batterId: i.strikerId ?? i.battingTeam + " batter " + (i.wickets + 1),
-        bowlerId:
-          i.currentBowlerId ??
-          i.bowlingTeam + " bowler " + ((Math.floor(i.legalBalls / 6) % 5) + 1),
-        batterRuns:
-          wide || wicket
-            ? 0
-            : [0, 0, 1, 1, 2, 3, 4, 6][Math.floor(Math.random() * 8)]!,
-        extraRuns: wide || noBall ? 1 : 0,
-        extraType: wide ? "WIDE" : noBall ? "NO_BALL" : "NONE",
-        isWicket: wicket,
-        ...(wicket
-          ? {
-              dismissedBatterId:
-                i.strikerId ?? i.battingTeam + " batter " + (i.wickets + 1),
-              wicketType: "BOWLED" as const,
-            }
-          : {}),
-      });
-      if (!b.created) continue;
-      void pump(m.id);
-      if (redis) io.serverSideEmit("wake", m.id);
+      const eventId = randomUUID();
+      const b = await retryDb(() =>
+        saveBall({
+          matchId: m.id,
+          inningsId: i.id,
+          simulated: true,
+          clientEventId: eventId,
+          expectedSeq: m.lastSeq,
+          batterId: i.strikerId ?? i.battingTeam + " batter " + (i.wickets + 1),
+          bowlerId:
+            i.currentBowlerId ??
+            i.bowlingTeam +
+              " bowler " +
+              ((Math.floor(i.legalBalls / 6) % 5) + 1),
+          batterRuns:
+            wide || wicket
+              ? 0
+              : [0, 0, 1, 1, 2, 3, 4, 6][Math.floor(Math.random() * 8)]!,
+          extraRuns: wide || noBall ? 1 : 0,
+          extraType: wide ? "WIDE" : noBall ? "NO_BALL" : "NONE",
+          isWicket: wicket,
+          ...(wicket
+            ? {
+                dismissedBatterId:
+                  i.strikerId ?? i.battingTeam + " batter " + (i.wickets + 1),
+                wicketType: "BOWLED" as const,
+              }
+            : {}),
+        }),
+      );
+      const { clientEventId, created, ...row } = b;
+      const event: Delivery = {
+        ...row,
+        type: "ball",
+        occurredAt: b.occurredAt.toISOString(),
+        commentary: b.commentary ?? line(b),
+      };
+      deliver(event);
+      if (redis) io.serverSideEmit("committedDelivery", event);
+      if (process.env.TIMING_LOG === "true")
+        console.log(
+          "Ball",
+          b.seq,
+          "database timestamp to local send (ms)",
+          Date.now() - b.occurredAt.getTime(),
+        );
       const task = narrate(
         b,
         "inningsComplete" in b && !!b.inningsComplete,
@@ -240,26 +287,32 @@ async function tick() {
       void task.finally(() => tasks.delete(task));
     } catch (e) {
       if (!(e instanceof Error && e.message === "Inactive tick"))
-        console.error("Simulation tick failed", m.id);
+        console.error("Simulation tick failed", m.id, dbCode(e));
     }
   }
+  // Count transaction time towards the delivery interval. The row lock
+  // still enforces nextTick and guards concurrent simulators.
+  return matches.length === 1 && matches[0]?.id === "demo"
+    ? Math.max(30, 1800 - (performance.now() - started))
+    : 200;
 }
 let timer: NodeJS.Timeout;
 async function loop() {
+  let delay = 500;
   try {
-    await tick();
+    delay = (await tick()) ?? 200;
   } catch {
     console.error("Simulation query failed");
   }
   if (!draining)
     timer = setTimeout(() => {
       running = loop();
-    }, 500);
+    }, delay);
 }
 let running: Promise<void> = Promise.resolve();
-await prisma.$connect();
+await retryDb(() => prisma.$connect());
 if (env.NODE_ENV !== "test" || process.env.AUTO_SIMULATE_DEMO === "true")
-  await startDemo();
+  await retryDb(() => startDemo());
 server.on("request", (req, res) => {
   const started = Date.now();
   res.once("finish", () => {

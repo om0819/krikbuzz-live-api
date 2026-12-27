@@ -1,4 +1,3 @@
-
 import "dotenv/config";
 import { PrismaClient } from "../generated/prisma/client.js";
 
@@ -23,12 +22,14 @@ function getDatabaseUrl(): string {
   }
 
   if (nodeEnv === "development") {
-    const developmentUrl = process.env.DIRECT_URL;
+    // Keep the direct URL for migrations. Pooling in development is opt-in.
+    const developmentUrl =
+      process.env.USE_POOLED_DATABASE === "true"
+        ? process.env.DATABASE_URL
+        : process.env.DIRECT_URL;
 
     if (!developmentUrl) {
-      throw new Error(
-        "DIRECT_URL is required in development.",
-      );
+      throw new Error("Missing selected development database URL.");
     }
 
     return developmentUrl;
@@ -38,9 +39,7 @@ function getDatabaseUrl(): string {
     const productionUrl = process.env.DATABASE_URL;
 
     if (!productionUrl) {
-      throw new Error(
-        "DATABASE_URL is required in production.",
-      );
+      throw new Error("DATABASE_URL is required in production.");
     }
 
     return productionUrl;
@@ -55,10 +54,7 @@ export const prisma =
   globalForPrisma.prisma ??
   new PrismaClient({
     datasourceUrl: databaseUrl,
-    log:
-      nodeEnv === "development"
-        ? ["warn", "error"]
-        : ["error"],
+    log: nodeEnv === "development" ? ["warn", "error"] : ["error"],
   });
 
 if (nodeEnv !== "production") {

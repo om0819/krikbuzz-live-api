@@ -18,6 +18,7 @@ type PredictionBucket = "ZERO_TO_FIVE" | "SIX_TO_TEN" | "ELEVEN_PLUS";
 
 export interface SaveBallInput extends DeliveryInput {
   simulated?: boolean;
+  expectedSeq?: number;
   matchId: string;
   inningsId: string;
   clientEventId: string;
@@ -66,44 +67,25 @@ async function settleOver(
   inningsId: string,
   overNumber: number,
 ): Promise<void> {
-  const overTotals = await tx.ballEvent.aggregate({
-    where: {
-      inningsId,
-      overNumber,
-    },
-    _sum: {
-      batterRuns: true,
-      extraRuns: true,
-    },
-  });
-
-  const totalRuns =
-    (overTotals._sum.batterRuns ?? 0) +
-    (overTotals._sum.extraRuns ?? 0);
-
-  const actualBucket = getPredictionBucket(totalRuns);
-
-  const settledAt = new Date();
-
-  for (const predictedBucket of [
-    "ZERO_TO_FIVE",
-    "SIX_TO_TEN",
-    "ELEVEN_PLUS",
-  ] as const) {
-    await tx.prediction.updateMany({
-      where: {
-        inningsId,
-        overNumber,
-        settledAt: null,
-        predictedBucket,
-      },
-      data: {
-        actualBucket,
-        settledAt,
-        points: getPredictionPoints(predictedBucket, actualBucket),
-      },
-    });
-  }
+  // Settle every fan in one round trip under the existing match lock.
+  await tx.$executeRaw`
+    WITH totals AS (
+      SELECT COALESCE(SUM("batterRuns" + "extraRuns"), 0) AS runs
+      FROM "BallEvent" WHERE "inningsId"=${inningsId} AND "overNumber"=${overNumber}
+    ), bucket AS (
+      SELECT (CASE WHEN runs<=5 THEN 'ZERO_TO_FIVE'
+                   WHEN runs<=10 THEN 'SIX_TO_TEN'
+                   ELSE 'ELEVEN_PLUS' END)::"PredictionBucket" AS actual
+      FROM totals
+    )
+    UPDATE "Prediction" p SET "actualBucket"=bucket.actual,
+      points=CASE WHEN p."predictedBucket"=bucket.actual THEN 10
+                  WHEN p."predictedBucket"='SIX_TO_TEN' OR bucket.actual='SIX_TO_TEN' THEN 3
+                  ELSE 0 END,
+      "settledAt"=clock_timestamp(), "updatedAt"=clock_timestamp()
+    FROM bucket WHERE p."inningsId"=${inningsId} AND p."overNumber"=${overNumber}
+      AND p."settledAt" IS NULL
+  `;
 }
 
 export async function saveBall(input: SaveBallInput) {
@@ -166,7 +148,13 @@ export async function saveBall(input: SaveBallInput) {
         };
       }
 
-      if (match.status !== "LIVE" || (input.simulated && !match.due)) {
+      if (
+        match.status !== "LIVE" ||
+        (input.simulated &&
+          (!match.due ||
+            (input.expectedSeq !== undefined &&
+              input.expectedSeq !== match.lastSeq)))
+      ) {
         throw new Error("Inactive tick");
       }
 
@@ -196,7 +184,8 @@ export async function saveBall(input: SaveBallInput) {
             })
           : null;
 
-      if (first && input.matchId === "demo" && innings.runs > first.runs) throw new Error("Already chased");
+      if (first && input.matchId === "demo" && innings.runs > first.runs)
+        throw new Error("Already chased");
       if (first && first.wickets < 10 && first.legalBalls < 120) {
         throw new Error("First innings unfinished");
       }
@@ -305,7 +294,8 @@ export async function saveBall(input: SaveBallInput) {
               _max: { cycleNumber: true },
             });
 
-            const nextCycle = (latest._max.cycleNumber ?? innings.cycleNumber) + 1;
+            const nextCycle =
+              (latest._max.cycleNumber ?? innings.cycleNumber) + 1;
 
             await tx.innings.create({
               data: {
