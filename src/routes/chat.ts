@@ -1,3 +1,4 @@
+import { limit } from "../infra.js";
 
 import { Router } from "express";
 import { z } from "zod";
@@ -17,38 +18,11 @@ const messageSchema = z.object({
 
 const historySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
+  beforeId: z.string().min(1).max(128).optional(),
   before: z.string().datetime().optional(),
 });
 
-// Single-instance rate limiter.
-// Replace with Redis before deploying multiple instances.
-const RATE_LIMIT = 5;
-const WINDOW_MS = 10_000;
-
-const messageAttempts = new Map<string, number[]>();
-
-function checkRateLimit(userId: string): boolean {
-  const now = Date.now();
-  const cutoff = now - WINDOW_MS;
-
-  const recentAttempts = (
-    messageAttempts.get(userId) ?? []
-  ).filter((timestamp) => timestamp > cutoff);
-
-  if (recentAttempts.length >= RATE_LIMIT) {
-    messageAttempts.set(userId, recentAttempts);
-    return false;
-  }
-
-  recentAttempts.push(now);
-  messageAttempts.set(userId, recentAttempts);
-
-  return true;
-}
-
-function getMatchId(
-  value: string | string[] | undefined,
-): string | null {
+function getMatchId(value: string | string[] | undefined): string | null {
   const parsed = matchIdSchema.safeParse(value);
 
   return parsed.success ? parsed.data : null;
@@ -96,15 +70,21 @@ chatRouter.get("/:id/chat", async (request, response) => {
         matchId,
         ...(parsed.data.before
           ? {
-              createdAt: {
-                lt: new Date(parsed.data.before),
-              },
+              OR: [
+                { createdAt: { lt: new Date(parsed.data.before) } },
+                ...(parsed.data.beforeId
+                  ? [
+                      {
+                        createdAt: new Date(parsed.data.before),
+                        id: { lt: parsed.data.beforeId },
+                      },
+                    ]
+                  : []),
+              ],
             }
           : {}),
       },
-      orderBy: {
-        createdAt: "desc",
-      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: parsed.data.limit,
       select: {
         id: true,
@@ -139,6 +119,7 @@ chatRouter.get("/:id/chat", async (request, response) => {
 chatRouter.post(
   "/:id/chat",
   requireAuth,
+  limit("chat", 5, 10000),
   async (request, response) => {
     const matchId = getMatchId(request.params.id);
 
@@ -184,14 +165,6 @@ chatRouter.post(
       if (!match) {
         response.status(404).json({
           error: "Match not found",
-        });
-        return;
-      }
-
-      if (!checkRateLimit(user.id)) {
-        response.status(429).json({
-          error:
-            "Rate limit exceeded. Maximum 5 messages per 10 seconds.",
         });
         return;
       }

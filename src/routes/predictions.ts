@@ -1,3 +1,4 @@
+import { frames } from "../active.js";
 
 import { Router } from "express";
 import { z } from "zod";
@@ -63,9 +64,7 @@ predictionsRouter.post(
       const result = await prisma.$transaction(
         async (tx) => {
           // Serialize prediction submissions against ball writes.
-          const matches = await tx.$queryRaw<
-            { id: string; status: string }[]
-          >`
+          const matches = await tx.$queryRaw<{ id: string; status: string }[]>`
             SELECT id, status
             FROM "Match"
             WHERE id = ${matchId}
@@ -93,15 +92,17 @@ predictionsRouter.post(
             };
           }
 
-          const activeInnings = await tx.innings.findFirst({
-            where: {
-              matchId,
-            },
-            orderBy: [
-              { cycleNumber: "desc" },
-              { inningsNumber: "desc" },
-            ],
-          });
+          const activeInnings = frames(
+            (
+              await tx.innings.findMany({
+                take: 2,
+                where: {
+                  matchId,
+                },
+                orderBy: [{ cycleNumber: "desc" }, { inningsNumber: "desc" }],
+              })
+            ).reverse(),
+          ).at(-1);
 
           if (!activeInnings) {
             return {
@@ -122,8 +123,7 @@ predictionsRouter.post(
           // One-based over numbering.
           // At 0 legal balls, over 1 is upcoming.
           // At 1-6 legal balls, over 2 is upcoming.
-          const nextUpcomingOver =
-            Math.ceil(activeInnings.legalBalls / 6) + 1;
+          const nextUpcomingOver = Math.ceil(activeInnings.legalBalls / 6) + 1;
 
           if (over !== nextUpcomingOver) {
             return {
@@ -179,22 +179,13 @@ predictionsRouter.post(
 
       if ("error" in result) {
         const errors = {
-          MATCH_NOT_FOUND: [
-            404,
-            "Match not found",
-          ],
+          MATCH_NOT_FOUND: [404, "Match not found"],
           MATCH_NOT_LIVE: [
             409,
             "Predictions are only available during live matches",
           ],
-          INNINGS_NOT_FOUND: [
-            409,
-            "No active innings",
-          ],
-          INNINGS_NOT_ACTIVE: [
-            409,
-            "This innings is not active",
-          ],
+          INNINGS_NOT_FOUND: [409, "No active innings"],
+          INNINGS_NOT_ACTIVE: [409, "This innings is not active"],
           OVER_NOT_UPCOMING: [
             409,
             "Predictions are only accepted for the next upcoming over",
@@ -239,95 +230,88 @@ predictionsRouter.post(
 );
 
 // GET /api/matches/:id/leaderboard
-predictionsRouter.get(
-  "/:id/leaderboard",
-  async (request, response) => {
-    const matchIdParam = request.params.id;
-    const matchId = Array.isArray(matchIdParam)
-      ? matchIdParam[0]
-      : matchIdParam;
+predictionsRouter.get("/:id/leaderboard", async (request, response) => {
+  const matchIdParam = request.params.id;
+  const matchId = Array.isArray(matchIdParam) ? matchIdParam[0] : matchIdParam;
 
-    if (!matchId) {
-      response.status(400).json({
-        error: "Invalid match id",
+  if (!matchId) {
+    response.status(400).json({
+      error: "Invalid match id",
+    });
+    return;
+  }
+
+  try {
+    const match = await prisma.match.findUnique({
+      where: {
+        id: matchId,
+      },
+      select: {
+        id: true,
+      },
+    });
+
+    if (!match) {
+      response.status(404).json({
+        error: "Match not found",
       });
       return;
     }
 
-    try {
-      const match = await prisma.match.findUnique({
-        where: {
-          id: matchId,
+    const totals = await prisma.prediction.groupBy({
+      by: ["userId"],
+      where: {
+        innings: {
+          matchId,
         },
-        select: {
-          id: true,
-        },
-      });
-
-      if (!match) {
-        response.status(404).json({
-          error: "Match not found",
-        });
-        return;
-      }
-
-      const totals = await prisma.prediction.groupBy({
-        by: ["userId"],
-        where: {
-          innings: {
-            matchId,
+      },
+      _sum: {
+        points: true,
+      },
+      _count: {
+        _all: true,
+      },
+      orderBy: [
+        {
+          _sum: {
+            points: "desc",
           },
         },
-        _sum: {
-          points: true,
+        {
+          userId: "asc",
         },
-        _count: {
-          _all: true,
+      ],
+    });
+
+    const users = await prisma.user.findMany({
+      where: {
+        id: {
+          in: totals.map((item) => item.userId),
         },
-        orderBy: [
-          {
-            _sum: {
-              points: "desc",
-            },
-          },
-          {
-            userId: "asc",
-          },
-        ],
-      });
+      },
+      select: {
+        id: true,
+        name: true,
+      },
+    });
 
-      const users = await prisma.user.findMany({
-        where: {
-          id: {
-            in: totals.map((item) => item.userId),
-          },
-        },
-        select: {
-          id: true,
-          name: true,
-        },
-      });
+    const userById = new Map(users.map((user) => [user.id, user]));
 
-      const userById = new Map(
-        users.map((user) => [user.id, user]),
-      );
+    const leaderboard = totals.map((item, index) => ({
+      rank: index + 1,
+      user: userById.get(item.userId) ?? null,
+      points: item._sum.points ?? 0,
+      predictions: item._count._all,
+    }));
 
-      const leaderboard = totals.map((item, index) => ({
-        rank: index + 1,
-        user: userById.get(item.userId) ?? null,
-        points: item._sum.points ?? 0,
-        predictions: item._count._all,
-      }));
+    response.status(200).json({
+      leaderboard,
+    });
+  } catch (error) {
+    console.error("Leaderboard fetch failed:", error);
 
-      response.status(200).json({
-        leaderboard,
-      });
-    } catch (error) {
-      console.error("Leaderboard fetch failed:", error);
-
-      response.status(500).json({
-        error: "Failed to fetch leaderboard",
-      });
-    }
-  },
-);
+    response.status(500).json({
+      error: "Failed to fetch leaderboard",
+    });
+  }
+});

@@ -15,7 +15,7 @@ const envSchema = z.object({
 
   JWT_SECRET: z
     .string()
-    .min(32, "37e22d7e0d0028f46a7f4517434089a4c1fc5e717000fca35110d3d996a7651ef843a2245f43abfae397418117ca4c5b"),
+    .min(32),
 
   JWT_EXPIRES_IN: z
     .string()

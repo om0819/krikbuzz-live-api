@@ -1,4 +1,3 @@
-
 import { prisma } from "./lib/prisma.js";
 
 async function main() {
@@ -9,12 +8,7 @@ async function main() {
     where: {
       id: "demo",
     },
-    update: {
-      homeTeam: "India",
-      awayTeam: "Australia",
-      venue: "Krikbuzz Demo Stadium",
-      status: "LIVE",
-    },
+    update: {},
     create: {
       id: "demo",
       homeTeam: "India",
@@ -29,12 +23,12 @@ async function main() {
   // First innings: India batting.
   await prisma.innings.upsert({
     where: {
-  matchId_cycleNumber_inningsNumber: {
-    matchId: "demo",
-    cycleNumber: 1,
-    inningsNumber: 1,
-  },
-},
+      matchId_cycleNumber_inningsNumber: {
+        matchId: "demo",
+        cycleNumber: 1,
+        inningsNumber: 1,
+      },
+    },
     update: {},
     create: {
       matchId: match.id,
@@ -47,31 +41,10 @@ async function main() {
     },
   });
 
-  // Second innings: Australia batting.
-  await prisma.innings.upsert({
-    where: {
-  matchId_cycleNumber_inningsNumber: {
-    matchId: "demo",
-    cycleNumber: 1,
-    inningsNumber: 2,
-  },
-},
-    update: {},
-    create: {
-      matchId: match.id,
-      inningsNumber: 2,
-      battingTeam: "Australia",
-      bowlingTeam: "India",
-      runs: 0,
-      wickets: 0,
-      legalBalls: 0,
-    },
-  });
-
   console.log("Demo match seeded successfully!");
   console.log("Match ID:", match.id);
   console.log("India vs Australia");
-  console.log("Both innings are ready.");
+  console.log("First innings ready.");
 }
 
 main()

@@ -1,3 +1,7 @@
+import { limit, ready, draining } from "./infra.js";
+import { live } from "./live.js";
+import { frames } from "./active.js";
+import type { ErrorRequestHandler } from "express";
 
 import cors from "cors";
 import express from "express";
@@ -41,6 +45,11 @@ const loginSchema = z.object({
 export function createApp() {
   const app = express();
 
+  if (process.env.TRUST_PROXY_HOPS)
+    app.set(
+      "trust proxy",
+      z.coerce.number().int().min(1).max(5).parse(process.env.TRUST_PROXY_HOPS),
+    );
   app.disable("x-powered-by");
   app.use(helmet());
 
@@ -51,6 +60,19 @@ export function createApp() {
   );
 
   app.use(express.json({ limit: "1mb" }));
+  app.get("/api/ready", async (_, res) => {
+    const ok = await ready().catch(() => false);
+    res.status(ok ? 200 : 503).json({ status: ok ? "ready" : "unavailable" });
+  });
+  app.use((req, res, next) => {
+    if (draining) {
+      res.status(503).json({ error: "Shutting down" });
+      return;
+    }
+    next();
+  });
+  app.use(["/api/auth/login", "/api/auth/signup"], limit("auth", 15));
+  app.use("/api/matches", live);
   app.use("/api/matches", predictionsRouter);
   app.use("/api/matches", chatRouter);
 
@@ -169,10 +191,7 @@ export function createApp() {
         return;
       }
 
-      const passwordMatches = await verifyPassword(
-        password,
-        user.passwordHash,
-      );
+      const passwordMatches = await verifyPassword(password, user.passwordHash);
 
       if (!passwordMatches) {
         response.status(401).json({
@@ -209,15 +228,11 @@ export function createApp() {
   // Requires a valid Bearer token
   // ==========================================
 
-  app.get(
-    "/api/auth/me",
-    requireAuth,
-    (request, response) => {
-      response.status(200).json({
-        user: request.authUser,
-      });
-    },
-  );
+  app.get("/api/auth/me", requireAuth, (request, response) => {
+    response.status(200).json({
+      user: request.authUser,
+    });
+  });
 
   // ==========================================
   // MATCHES: LIST ALL MATCHES
@@ -236,16 +251,16 @@ export function createApp() {
           venue: true,
           status: true,
           lastSeq: true,
+          simulating: true,
           startedAt: true,
           innings: {
-            orderBy: [
-              { cycleNumber: "asc" },
-              { inningsNumber: "asc" },
-            ],
+            orderBy: [{ cycleNumber: "asc" }, { inningsNumber: "asc" }],
             select: {
               cycleNumber: true,
               inningsNumber: true,
               battingTeam: true,
+              summary: true,
+              id: true,
               bowlingTeam: true,
               runs: true,
               wickets: true,
@@ -256,7 +271,15 @@ export function createApp() {
       });
 
       response.status(200).json({
-        matches,
+        matches: matches.map((m) => {
+          const innings = frames(m.innings);
+          return {
+            ...m,
+            venue: m.venue ?? "Venue unavailable",
+            innings,
+            summary: innings.at(-1)?.summary ?? null,
+          };
+        }),
       });
     } catch (error) {
       console.error("Failed to fetch matches:", error);
@@ -280,14 +303,11 @@ export function createApp() {
       .min(0)
       .max(Number.MAX_SAFE_INTEGER);
 
-    const parsedSince = sinceSchema.safeParse(
-      request.query.since ?? "0",
-    );
+    const parsedSince = sinceSchema.safeParse(request.query.since ?? "0");
 
     if (!parsedSince.success) {
       response.status(400).json({
-        error:
-          "Invalid since parameter. Expected a non-negative integer.",
+        error: "Invalid since parameter. Expected a non-negative integer.",
       });
       return;
     }
@@ -332,6 +352,8 @@ export function createApp() {
           dismissedBatterId: true,
           isLegal: true,
           occurredAt: true,
+          commentary: true,
+          cycleNumber: true,
         },
       });
 
@@ -347,5 +369,18 @@ export function createApp() {
     }
   });
 
+  const errors: ErrorRequestHandler = (err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    const status = err.status === 400 || err.status === 413 ? err.status : 500;
+    console.error(
+      JSON.stringify({ status, method: req.method, code: err.code }),
+    );
+    res
+      .status(status)
+      .json({
+        error: status === 500 ? "Internal server error" : "Invalid body",
+      });
+  };
+  app.use(errors);
   return app;
 }

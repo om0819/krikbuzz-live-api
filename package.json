@@ -8,20 +8,24 @@
   },
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "build": "tsc -p tsconfig.json",
+    "build": "prisma generate && tsc -p tsconfig.json && node checks/copy-engine.mjs",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "tsx --test src/**/*.test.ts",
-    "test:watch": "tsx --test --watch src/lib/cricket/scoring.test.ts"
+    "test": "tsx --test src/lib/*/*.test.ts src/routes/*.test.ts",
+    "test:watch": "tsx --test --watch src/lib/cricket/scoring.test.ts",
+    "test:cluster": "node checks/cluster.mjs",
+    "db:deploy": "prisma migrate deploy"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",
+    "@socket.io/redis-adapter": "^8.3.0",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^5.1.0",
     "groq-sdk": "^1.6.0",
     "helmet": "^8.1.0",
+    "ioredis": "^6.2.0",
     "jose": "^6.3.1",
     "socket.io": "^4.8.1",
     "zod": "^4.0.0"

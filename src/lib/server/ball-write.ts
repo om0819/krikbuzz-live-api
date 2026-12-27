@@ -1,10 +1,6 @@
-
 import { Prisma } from "../../generated/prisma/client.js";
 import { prisma } from "../prisma.js";
-import {
-  calculateDelivery,
-  type DeliveryInput,
-} from "../cricket/scoring.js";
+import { calculateDelivery, type DeliveryInput } from "../cricket/scoring.js";
 
 type WicketType =
   | "BOWLED"
@@ -18,12 +14,10 @@ type WicketType =
   | "OBSTRUCTING_FIELD"
   | "OTHER";
 
-type PredictionBucket =
-  | "ZERO_TO_FIVE"
-  | "SIX_TO_TEN"
-  | "ELEVEN_PLUS";
+type PredictionBucket = "ZERO_TO_FIVE" | "SIX_TO_TEN" | "ELEVEN_PLUS";
 
 export interface SaveBallInput extends DeliveryInput {
+  simulated?: boolean;
   matchId: string;
   inningsId: string;
   clientEventId: string;
@@ -33,12 +27,14 @@ export interface SaveBallInput extends DeliveryInput {
   dismissedBatterId?: string;
 }
 
-export function getPredictionBucket(runs: number): PredictionBucket {  if (runs <= 5) return "ZERO_TO_FIVE";
+export function getPredictionBucket(runs: number): PredictionBucket {
+  if (runs <= 5) return "ZERO_TO_FIVE";
   if (runs <= 10) return "SIX_TO_TEN";
   return "ELEVEN_PLUS";
 }
 
-export function getPredictionPoints(  predicted: PredictionBucket,
+export function getPredictionPoints(
+  predicted: PredictionBucket,
   actual: PredictionBucket,
 ): number {
   const bucketOrder: PredictionBucket[] = [
@@ -48,8 +44,7 @@ export function getPredictionPoints(  predicted: PredictionBucket,
   ];
 
   const difference = Math.abs(
-    bucketOrder.indexOf(predicted) -
-      bucketOrder.indexOf(actual),
+    bucketOrder.indexOf(predicted) - bucketOrder.indexOf(actual),
   );
 
   if (difference === 0) return 10;
@@ -83,38 +78,22 @@ async function settleOver(
   });
 
   const totalRuns =
-    (overTotals._sum.batterRuns ?? 0) +
-    (overTotals._sum.extraRuns ?? 0);
+    (overTotals._sum.batterRuns ?? 0) + (overTotals._sum.extraRuns ?? 0);
 
   const actualBucket = getPredictionBucket(totalRuns);
 
-  const predictions = await tx.prediction.findMany({
-    where: {
-      inningsId,
-      overNumber,
-      settledAt: null,
-    },
-    select: {
-      id: true,
-      predictedBucket: true,
-    },
-  });
-
   const settledAt = new Date();
-
-  for (const prediction of predictions) {
+  for (const predictedBucket of [
+    "ZERO_TO_FIVE",
+    "SIX_TO_TEN",
+    "ELEVEN_PLUS",
+  ] as const) {
     await tx.prediction.updateMany({
-      where: {
-        id: prediction.id,
-        settledAt: null,
-      },
+      where: { inningsId, overNumber, settledAt: null, predictedBucket },
       data: {
         actualBucket,
-        points: getPredictionPoints(
-          prediction.predictedBucket,
-          actualBucket,
-        ),
         settledAt,
+        points: getPredictionPoints(predictedBucket, actualBucket),
       },
     });
   }
@@ -130,9 +109,15 @@ export async function saveBall(input: SaveBallInput) {
       // Serialize all ball writes and prediction submissions
       // for this match.
       const lockedMatches = await tx.$queryRaw<
-        Array<{ id: string; lastSeq: number }>
+        Array<{
+          id: string;
+          lastSeq: number;
+          status: string;
+          due: boolean;
+          now: Date;
+        }>
       >`
-        SELECT id, "lastSeq"
+        SELECT id, "lastSeq", status, clock_timestamp() AT TIME ZONE 'UTC' AS now, (simulating AND ("nextTick" IS NULL OR "nextTick" <= clock_timestamp() AT TIME ZONE 'UTC')) AS due
         FROM "Match"
         WHERE id = ${input.matchId}
         FOR UPDATE
@@ -162,6 +147,8 @@ export async function saveBall(input: SaveBallInput) {
         };
       }
 
+      if (match.status !== "LIVE" || (input.simulated && !match.due))
+        throw Error("Inactive tick");
       const innings = await tx.innings.findFirst({
         where: {
           id: input.inningsId,
@@ -173,13 +160,22 @@ export async function saveBall(input: SaveBallInput) {
         throw new Error("Innings not found for this match");
       }
 
-      if (
-        innings.wickets >= 10 ||
-        innings.legalBalls >= 120
-      ) {
+      if (innings.wickets >= 10 || innings.legalBalls >= 120) {
         throw new Error("Innings is already complete");
       }
 
+      const first =
+        innings.inningsNumber === 2
+          ? await tx.innings.findFirst({
+              where: {
+                matchId: input.matchId,
+                cycleNumber: innings.cycleNumber,
+                inningsNumber: 1,
+              },
+            })
+          : null;
+      if (first && first.wickets < 10 && first.legalBalls < 120)
+        throw Error("First innings unfinished");
       const result = calculateDelivery(
         {
           runs: innings.runs,
@@ -212,12 +208,32 @@ export async function saveBall(input: SaveBallInput) {
         },
       });
 
+      let striker = input.batterId ?? innings.strikerId;
+      let other = innings.nonStrikerId ?? innings.battingTeam + " batter 2";
+      if (input.simulated) {
+        if (input.isWicket)
+          striker =
+            innings.wickets === 9
+              ? null
+              : innings.battingTeam + " batter " + (innings.wickets + 3);
+        const running =
+          input.batterRuns + input.extraRuns - (result.isLegal ? 0 : 1);
+        if (
+          (running % 2 === 1) !==
+          (result.isLegal && result.updatedScore.legalBalls % 6 === 0)
+        ) {
+          if (striker) [striker, other] = [other, striker];
+        }
+      }
       await tx.innings.update({
         where: {
           id: input.inningsId,
         },
         data: {
           runs: result.updatedScore.runs,
+          ...(input.simulated
+            ? { strikerId: striker, nonStrikerId: other }
+            : {}),
           wickets: result.updatedScore.wickets,
           legalBalls: result.updatedScore.legalBalls,
         },
@@ -229,35 +245,59 @@ export async function saveBall(input: SaveBallInput) {
         },
         data: {
           lastSeq: seq,
+          ...(input.simulated
+            ? { nextTick: new Date(match.now.getTime() + 2000) }
+            : {}),
         },
       });
 
       const inningsComplete =
         result.updatedScore.wickets >= 10 ||
-        result.updatedScore.legalBalls >= 120;
+        result.updatedScore.legalBalls >= 120 ||
+        (!!first && result.updatedScore.runs > first.runs);
 
       const overComplete =
-        result.isLegal &&
-        result.updatedScore.legalBalls % 6 === 0;
+        result.isLegal && result.updatedScore.legalBalls % 6 === 0;
 
       // Settle completed overs, including a final partial
       // over when the innings ends early.
       if (overComplete || inningsComplete) {
-        await settleOver(
-          tx,
-          input.inningsId,
-          result.overNumber,
-        );
+        await settleOver(tx, input.inningsId, result.overNumber);
       }
 
+      if (inningsComplete) {
+        if (innings.inningsNumber === 2) {
+          await tx.match.update({
+            where: { id: input.matchId },
+            data: { status: "COMPLETED", simulating: false },
+          });
+        } else {
+          const data = {
+            matchId: input.matchId,
+            cycleNumber: innings.cycleNumber,
+            inningsNumber: 2,
+          };
+          await tx.innings.upsert({
+            where: { matchId_cycleNumber_inningsNumber: data },
+            create: {
+              ...data,
+              battingTeam: innings.bowlingTeam,
+              bowlingTeam: innings.battingTeam,
+            },
+            update: {},
+          });
+        }
+      }
       return {
         ...ball,
+        inningsComplete,
         created: true,
       };
     },
     {
       isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
-      timeout: 10_000,
+      maxWait: 5000,
+      timeout: 20000,
     },
   );
 }
