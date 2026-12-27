@@ -21,6 +21,11 @@ const envSchema = z.object({
     .string()
     .default("7d"),
 
+  REDIS_URL: z
+    .string()
+    .url()
+    .optional(),
+
   GROQ_API_KEY: z
     .string()
     .min(1)
@@ -28,7 +33,7 @@ const envSchema = z.object({
 
   GROQ_MODEL: z
     .string()
-    .default("llama-3.3-70b-versatile"),
+    .default("openai/gpt-oss-20b"),
 });
 
 export const env = envSchema.parse(process.env);
